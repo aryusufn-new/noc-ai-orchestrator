@@ -160,7 +160,9 @@ export default function Monitors() {
   const [mtrLive, setMtrLive] = useState(true);
   const [intervalSec, setIntervalSec] = useState(2);
   const mtrTimerRef = useRef(null);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef(null);
+  const activeMonitorIdRef = useRef(null);
+  const mtrReqSeqRef = useRef(0);
 
   const loadMonitors = async () => {
     const res = await getMonitors();
@@ -175,18 +177,24 @@ export default function Monitors() {
   }, []);
 
   const executeMtrTick = async (mon, srcId) => {
-    if (!mon || inFlightRef.current) return;
-    inFlightRef.current = true;
+    if (!mon || activeMonitorIdRef.current !== mon.id) return;
+    if (inFlightRef.current === mon.id) return;
+    const targetId = mon.id;
+    const reqSeq = ++mtrReqSeqRef.current;
+    inFlightRef.current = targetId;
     try {
       const [mtrRes, monRes] = await Promise.all([
         runMtr({
           target: mon.host,
-          monitor_id: mon.id,
+          monitor_id: targetId,
           device_id: srcId ? Number(srcId) : null,
           count: 1,
         }),
-        getMonitorDetail(mon.id),
+        getMonitorDetail(targetId),
       ]);
+      if (activeMonitorIdRef.current !== targetId || mtrReqSeqRef.current !== reqSeq) {
+        return;
+      }
       if (mtrRes.data?.ok) {
         setMtrHops(mtrRes.data.hops || []);
         setMtrError(null);
@@ -200,17 +208,31 @@ export default function Monitors() {
         }
       }
     } finally {
-      inFlightRef.current = false;
+      if (inFlightRef.current === targetId && mtrReqSeqRef.current === reqSeq) {
+        inFlightRef.current = null;
+      }
     }
   };
 
+  const closeHostDetail = () => {
+    activeMonitorIdRef.current = null;
+    mtrReqSeqRef.current += 1;
+    inFlightRef.current = null;
+    setMtrLive(false);
+    setSelectedMonitor(null);
+  };
+
   const openHostDetail = async (mon) => {
+    activeMonitorIdRef.current = mon.id;
+    mtrReqSeqRef.current += 1;
+    inFlightRef.current = null;
     setSelectedMonitor(mon);
     setMtrHops([]);
     setMtrError(null);
     setMtrLive(true);
     // Immediately load stored accumulated MTR hops (0ms!)
     const det = await getMonitorDetail(mon.id);
+    if (activeMonitorIdRef.current !== mon.id) return;
     if (det?.data) {
       setSelectedMonitor(det.data);
       setMtrHops(det.data.mtr_hops || []);
@@ -248,8 +270,7 @@ export default function Monitors() {
     if (window.confirm(`Hapus target "${mName}"?`)) {
       await deleteMonitor(id);
       if (selectedMonitor?.id === id) {
-        setMtrLive(false);
-        setSelectedMonitor(null);
+        closeHostDetail();
       }
       loadMonitors();
     }
@@ -292,7 +313,7 @@ export default function Monitors() {
         {/* Top Title */}
         <div className="flex items-center gap-3">
           <button
-            onClick={() => { setMtrLive(false); setSelectedMonitor(null); }}
+            onClick={closeHostDetail}
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -339,7 +360,11 @@ export default function Monitors() {
             <select
               className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
               value={mtrSourceId}
-              onChange={(e) => setMtrSourceId(e.target.value)}
+              onChange={(e) => {
+                mtrReqSeqRef.current += 1;
+                inFlightRef.current = null;
+                setMtrSourceId(e.target.value);
+              }}
             >
               <option value="">Sumber: Server NOC (MTR)</option>
               {devices.map((d) => (
