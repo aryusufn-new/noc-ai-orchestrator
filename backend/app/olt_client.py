@@ -1136,22 +1136,68 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                 except Exception:
                     pass
                 try:
-                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_OPT_RX, max_items=128, timeout=1.0):
+                    def _parse_nscrtv_opt(raw_v, is_tx=False):
+                        if raw_v is None:
+                            return None
+                        if isinstance(raw_v, (int, float)):
+                            v = float(raw_v)
+                        else:
+                            s = str(raw_v).strip().lower()
+                            if "-inf" in s or "offline" in s or "n/a" in s:
+                                return None
+                            m = re.search(r"(-?\d+(?:\.\d+)?)", s)
+                            if not m:
+                                return None
+                            v = float(m.group(1))
+                        if abs(v) > 350:
+                            v = round(v / 100.0, 2)
+                        elif not is_tx and 35.0 < abs(v) <= 350.0:
+                            v = round(v / 10.0, 2)
+                        else:
+                            v = round(v, 2)
+                        return v
+
+                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_OPT_RX, max_items=128, timeout=1.5):
                         suff = itm["oid"][len(NSCRTV_GPON_OPT_RX):].strip(".")
-                        val = itm.get("value")
-                        if isinstance(val, (int, float)):
-                            rx = round(val / 100.0 if (-4500 <= val <= -1000 or val < -100) else val, 2)
+                        rx = _parse_nscrtv_opt(itm.get("value"), is_tx=False)
+                        if rx is not None:
                             _store_map_item(rx_map, itm["oid"], NSCRTV_GPON_OPT_RX, rx)
+                            rx_map[suff] = rx
+                            if "." in suff:
+                                rx_map[suff.split(".")[0]] = rx
                 except Exception:
                     pass
                 try:
-                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_OPT_TX, max_items=128, timeout=1.0):
-                        val = itm.get("value")
-                        if isinstance(val, (int, float)):
-                            tx = round(val / 100.0 if (abs(val) > 50) else float(val), 2)
+                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_OPT_TX, max_items=128, timeout=1.5):
+                        suff = itm["oid"][len(NSCRTV_GPON_OPT_TX):].strip(".")
+                        tx = _parse_nscrtv_opt(itm.get("value"), is_tx=True)
+                        if tx is not None:
                             _store_map_item(tx_map, itm["oid"], NSCRTV_GPON_OPT_TX, tx)
+                            tx_map[suff] = tx
+                            if "." in suff:
+                                tx_map[suff.split(".")[0]] = tx
                 except Exception:
                     pass
+                if not rx_map:
+                    try:
+                        for itm in snmp_walk(host, port, community, CDATA_GPON_ONU_RX, max_items=128, timeout=1.5):
+                            suff = itm["oid"][len(CDATA_GPON_ONU_RX):].strip(".")
+                            rx = _parse_nscrtv_opt(itm.get("value"), is_tx=False)
+                            if rx is not None:
+                                _store_map_item(rx_map, itm["oid"], CDATA_GPON_ONU_RX, rx)
+                                rx_map[suff] = rx
+                    except Exception:
+                        pass
+                if not tx_map:
+                    try:
+                        for itm in snmp_walk(host, port, community, CDATA_GPON_ONU_TX, max_items=128, timeout=1.5):
+                            suff = itm["oid"][len(CDATA_GPON_ONU_TX):].strip(".")
+                            tx = _parse_nscrtv_opt(itm.get("value"), is_tx=True)
+                            if tx is not None:
+                                _store_map_item(tx_map, itm["oid"], CDATA_GPON_ONU_TX, tx)
+                                tx_map[suff] = tx
+                    except Exception:
+                        pass
                 try:
                     for itm in snmp_walk(host, port, community, NSCRTV_GPON_ONU_DIST, max_items=128, timeout=1.0):
                         val = itm.get("value")
