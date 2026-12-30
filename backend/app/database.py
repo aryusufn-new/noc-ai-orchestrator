@@ -145,6 +145,46 @@ def init_db():
         )
     """)
 
+    # OLTs (ZTE / Huawei / HIOSO / VSOL / C-Data / HSGQ)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS olts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            vendor TEXT NOT NULL DEFAULT 'hioso',
+            host TEXT NOT NULL,
+            snmp_port INTEGER NOT NULL DEFAULT 161,
+            snmp_community TEXT NOT NULL DEFAULT 'public',
+            status TEXT NOT NULL DEFAULT 'offline',
+            sys_descr TEXT DEFAULT '',
+            uptime TEXT DEFAULT '-',
+            total_onus INTEGER DEFAULT 0,
+            online_onus INTEGER DEFAULT 0,
+            offline_onus INTEGER DEFAULT 0,
+            low_rx_onus INTEGER DEFAULT 0,
+            last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # OLT ONUs Cache (from SNMP scan)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS olt_onus (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            olt_id INTEGER NOT NULL,
+            sn TEXT DEFAULT '',
+            name TEXT DEFAULT '',
+            pon_port TEXT DEFAULT '',
+            onu_id TEXT DEFAULT '',
+            status TEXT DEFAULT 'unknown',
+            rx_power REAL,
+            tx_power REAL,
+            distance INTEGER,
+            signal_quality TEXT DEFAULT 'unknown',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
     # Seed default settings for workspace 1
@@ -522,3 +562,113 @@ def delete_device(device_id: int, workspace_id: int = 1) -> bool:
     conn.commit()
     conn.close()
     return cur.rowcount > 0
+
+
+# ── OLT & ONU Helpers ──
+def list_olts(workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM olts WHERE workspace_id = ? ORDER BY id ASC", (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_olt(olt_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM olts WHERE id = ? AND workspace_id = ?", (olt_id, workspace_id)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def add_olt(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO olts (workspace_id, name, vendor, host, snmp_port, snmp_community, status, sys_descr, uptime)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        workspace_id,
+        data["name"],
+        data.get("vendor", "hioso"),
+        data["host"],
+        int(data.get("snmp_port") or 161),
+        data.get("snmp_community") or "public",
+        data.get("status", "offline"),
+        data.get("sys_descr", ""),
+        data.get("uptime", "-"),
+    ))
+    oid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return get_olt(oid, workspace_id)
+
+
+def update_olt(olt_id: int, data: dict, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    allowed = [
+        "name", "vendor", "host", "snmp_port", "snmp_community",
+        "status", "sys_descr", "uptime", "total_onus", "online_onus", "offline_onus", "low_rx_onus",
+    ]
+    updates = {k: v for k, v in data.items() if k in allowed and v is not None}
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+        vals = list(updates.values()) + [olt_id, workspace_id]
+        conn.execute(
+            f"UPDATE olts SET {set_clause}, last_checked_at = CURRENT_TIMESTAMP WHERE id = ? AND workspace_id = ?",
+            vals,
+        )
+        conn.commit()
+    conn.close()
+    return get_olt(olt_id, workspace_id)
+
+
+def delete_olt(olt_id: int, workspace_id: int = 1) -> bool:
+    conn = get_db()
+    conn.execute("DELETE FROM olt_onus WHERE olt_id = ?", (olt_id,))
+    cur = conn.execute("DELETE FROM olts WHERE id = ? AND workspace_id = ?", (olt_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def replace_olt_onus(olt_id: int, onus: list):
+    conn = get_db()
+    conn.execute("DELETE FROM olt_onus WHERE olt_id = ?", (olt_id,))
+    for o in onus:
+        conn.execute("""
+            INSERT INTO olt_onus (olt_id, sn, name, pon_port, onu_id, status, rx_power, tx_power, distance, signal_quality)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            olt_id,
+            o.get("sn", ""),
+            o.get("name", ""),
+            str(o.get("pon_port", "")),
+            str(o.get("onu_id", "")),
+            o.get("status", "unknown"),
+            o.get("rx_power"),
+            o.get("tx_power"),
+            o.get("distance"),
+            o.get("signal_quality", "unknown"),
+        ))
+    conn.commit()
+    conn.close()
+
+
+def list_olt_onus(olt_id: int) -> list:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM olt_onus WHERE olt_id = ? ORDER BY pon_port, id", (olt_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def search_onus(query: str, limit: int = 15) -> list:
+    conn = get_db()
+    term = f"%{query}%"
+    rows = conn.execute("""
+        SELECT o.*, olts.name as olt_name, olts.vendor as olt_vendor
+        FROM olt_onus o
+        JOIN olts ON o.olt_id = olts.id
+        WHERE o.sn LIKE ? OR o.name LIKE ? OR o.pon_port LIKE ?
+        LIMIT ?
+    """, (term, term, term, limit)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]

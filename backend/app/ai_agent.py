@@ -53,12 +53,19 @@ async def execute_approved_tool(tool_name: str, tool_args: Dict[str, Any], setti
     return f"Tool '{tool_name}' dieksekusi dengan argumen {json.dumps(tool_args)}."
 
 
-async def gather_noc_context(settings: dict) -> Dict[str, Any]:
-    """Read-only context from local standalone devices, incidents, and approvals."""
+async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, Any]:
+    """Read-only context from local standalone devices, OLTs, ONUs, incidents, and approvals."""
     devices = db.list_devices(1)
     online = [d for d in devices if (d.get("status") or "").lower() == "online"]
     offline = [d for d in devices if (d.get("status") or "").lower() != "online"]
     high_cpu = [d for d in devices if (d.get("cpu_usage") or d.get("cpu_load") or 0) > 80]
+
+    olts = db.list_olts(1)
+    onu_matches = []
+    if user_query:
+        for token in user_query.split():
+            if len(token) >= 3:
+                onu_matches.extend(db.search_onus(token, limit=8))
 
     incidents = db.list_incidents(status="open", limit=10)
     approvals = db.list_approvals(status="pending", limit=10)
@@ -83,6 +90,22 @@ async def gather_noc_context(settings: dict) -> Dict[str, Any]:
             }
             for d in devices[:30]
         ],
+        "total_olts": len(olts),
+        "olts_summary": [
+            {
+                "id": o.get("id"),
+                "name": o.get("name"),
+                "vendor": o.get("vendor"),
+                "ip": o.get("host"),
+                "status": o.get("status"),
+                "total_onus": o.get("total_onus"),
+                "online_onus": o.get("online_onus"),
+                "offline_onus": o.get("offline_onus"),
+                "low_rx_onus": o.get("low_rx_onus"),
+            }
+            for o in olts
+        ],
+        "matched_onus": onu_matches[:12],
         "open_incidents": incidents,
         "pending_approvals": approvals,
     }
@@ -199,7 +222,7 @@ def _builtin_noc_response(message: str, ctx: Dict[str, Any]) -> Tuple[str, List[
 
 async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str, Any]:
     settings = db.get_settings(workspace_id)
-    ctx = await gather_noc_context(settings)
+    ctx = await gather_noc_context(settings, user_message)
     provider = (settings.get("ai_provider") or "builtin").lower()
     api_key = (settings.get("ai_api_key") or "").strip()
 

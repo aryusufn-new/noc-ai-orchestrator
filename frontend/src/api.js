@@ -15,6 +15,13 @@ export const deleteDevice = (id) => api.delete(`/devices/${id}`);
 export const testDevice = (id) => api.post(`/devices/${id}/test`);
 export const probeDeviceResource = (data) => api.post('/devices/probe-resource', data);
 
+export const getOlts = () => api.get('/olts');
+export const createOlt = (data) => api.post('/olts', data);
+export const testOltConnection = (data) => api.post('/olts/test-connection', data);
+export const scanOlt = (id) => api.post(`/olts/${id}/scan`);
+export const getOltOnus = (id) => api.get(`/olts/${id}/onus`);
+export const deleteOlt = (id) => api.delete(`/olts/${id}`);
+
 export const getIncidents = (status = 'all') => api.get('/incidents', { params: { status } });
 export const ackIncident = (id) => api.post(`/incidents/${id}/ack`);
 export const resolveIncident = (id) => api.post(`/incidents/${id}/resolve`);

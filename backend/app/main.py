@@ -9,6 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from . import database as db
 from . import connectors as conn
 from . import mikrotik_client as mk
+from . import olt_client as olt_cli
 from . import ai_agent
 from . import poller
 
@@ -112,10 +113,28 @@ class SettingsUpdate(BaseModel):
     auto_triage_enabled: Optional[int] = None
 
 
+class OltCreate(BaseModel):
+    name: str
+    vendor: str = "hioso"
+    host: str
+    snmp_port: int = 161
+    snmp_community: str = "public"
+
+
+class OltTestRequest(BaseModel):
+    host: str
+    snmp_port: int = 161
+    snmp_community: str = "public"
+
+
 @app.get("/api/overview")
 async def get_overview():
     devices = db.list_devices(1)
     online_count = sum(1 for d in devices if (d.get("status") or "").lower() == "online")
+    olts = db.list_olts(1)
+    online_olts = sum(1 for o in olts if (o.get("status") or "").lower() == "online")
+    total_onus = sum(int(o.get("total_onus") or 0) for o in olts)
+    online_onus = sum(int(o.get("online_onus") or 0) for o in olts)
     incidents = db.list_incidents("all", 20, 1)
     open_incidents = [i for i in incidents if i.get("status") == "open"]
     approvals = db.list_approvals("pending", 20, 1)
@@ -126,6 +145,10 @@ async def get_overview():
         "total_routers": len(devices),
         "online_routers": online_count,
         "offline_routers": len(devices) - online_count,
+        "total_olts": len(olts),
+        "online_olts": online_olts,
+        "total_onus": total_onus,
+        "online_onus": online_onus,
         "open_incidents_count": len(open_incidents),
         "pending_approvals_count": len(approvals),
         "poller": poller.poller_state,
@@ -263,6 +286,64 @@ async def test_device_endpoint(device_id: int):
 
     updated = db.update_device(device_id, updates, 1)
     return {"device": updated, "ports": probe, "resource": resource}
+
+
+# ── Standalone OLT & ONU Management (SNMP v2c) ──
+@app.get("/api/olts")
+def list_olts_endpoint():
+    olts = db.list_olts(1)
+    return {"olts": olts, "total": len(olts)}
+
+
+@app.post("/api/olts/test-connection")
+async def test_olt_endpoint(body: OltTestRequest):
+    return await asyncio.to_thread(
+        olt_cli.test_olt_connection, body.host.strip(), body.snmp_port, body.snmp_community
+    )
+
+
+@app.post("/api/olts")
+async def create_olt_endpoint(body: OltCreate):
+    probe = await asyncio.to_thread(
+        olt_cli.test_olt_connection, body.host.strip(), body.snmp_port, body.snmp_community
+    )
+    olt = db.add_olt({
+        "name": body.name.strip(),
+        "vendor": body.vendor.lower(),
+        "host": body.host.strip(),
+        "snmp_port": body.snmp_port,
+        "snmp_community": body.snmp_community,
+        "status": "online" if probe.get("reachable") else "offline",
+        "sys_descr": probe.get("sys_descr", ""),
+    }, 1)
+    if probe.get("reachable"):
+        olt = await asyncio.to_thread(poller._probe_and_scan_single_olt, olt, 1)
+    return olt
+
+
+@app.post("/api/olts/{olt_id}/scan")
+async def scan_olt_endpoint(olt_id: int):
+    olt = db.get_olt(olt_id, 1)
+    if not olt:
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    updated = await asyncio.to_thread(poller._probe_and_scan_single_olt, olt, 1)
+    onus = db.list_olt_onus(olt_id)
+    return {"olt": updated, "onus": onus}
+
+
+@app.get("/api/olts/{olt_id}/onus")
+def list_olt_onus_endpoint(olt_id: int):
+    olt = db.get_olt(olt_id, 1)
+    if not olt:
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    return {"olt": olt, "onus": db.list_olt_onus(olt_id)}
+
+
+@app.delete("/api/olts/{olt_id}")
+def delete_olt_endpoint(olt_id: int):
+    if not db.delete_olt(olt_id, 1):
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    return {"message": "OLT berhasil dihapus"}
 
 
 # ── Poller, Incidents, Approvals, Rules, Chat, Settings ──

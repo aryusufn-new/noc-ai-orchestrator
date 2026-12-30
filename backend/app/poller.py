@@ -6,6 +6,7 @@ from typing import Dict, Any
 from . import database as db
 from . import connectors as conn
 from . import mikrotik_client as mk
+from . import olt_client as olt_cli
 from . import ai_agent
 
 poller_state: Dict[str, Any] = {
@@ -53,27 +54,111 @@ def _probe_and_update_single_device(dev: dict, workspace_id: int) -> dict:
     return updated or dev
 
 
+def _probe_and_scan_single_olt(olt: dict, workspace_id: int) -> dict:
+    probe = olt_cli.test_olt_connection(
+        host=olt["host"],
+        snmp_port=olt["snmp_port"],
+        snmp_community=olt["snmp_community"],
+    )
+    if not probe.get("reachable"):
+        return db.update_olt(olt["id"], {"status": "offline"}, workspace_id) or olt
+
+    onus = olt_cli.scan_olt_onus({
+        "host": olt["host"],
+        "snmp_port": olt["snmp_port"],
+        "snmp_community": olt["snmp_community"],
+        "brand": olt["vendor"],
+        "name": olt["name"],
+    })
+    db.replace_olt_onus(olt["id"], onus)
+    online_cnt = sum(1 for o in onus if (o.get("status") or "").lower() == "online")
+    offline_cnt = len(onus) - online_cnt
+    low_rx_cnt = sum(1 for o in onus if o.get("rx_power") is not None and float(o["rx_power"]) < -27.0)
+
+    return db.update_olt(olt["id"], {
+        "status": "online",
+        "sys_descr": probe.get("sys_descr", ""),
+        "total_onus": len(onus),
+        "online_onus": online_cnt,
+        "offline_onus": offline_cnt,
+        "low_rx_onus": low_rx_cnt,
+    }, workspace_id) or olt
+
+
 async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
     settings = db.get_settings(workspace_id)
     poller_state["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     poller_state["total_polls"] += 1
 
     raw_devices = db.list_devices(workspace_id)
-    if not raw_devices:
-        poller_state["last_status"] = "ok"
-        poller_state["last_error"] = None
-        return {"ok": True, "devices_checked": 0, "incidents_created": 0}
+    raw_olts = db.list_olts(workspace_id)
 
-    # Probe all devices concurrently in threadpool
+    # Probe all MikroTik routers & OLTs concurrently
     devices = await asyncio.gather(
         *[asyncio.to_thread(_probe_and_update_single_device, d, workspace_id) for d in raw_devices]
-    )
+    ) if raw_devices else []
+
+    olts = await asyncio.gather(
+        *[asyncio.to_thread(_probe_and_scan_single_olt, o, workspace_id) for o in raw_olts]
+    ) if raw_olts else []
 
     rules = [r for r in db.list_rules(workspace_id) if r.get("is_active")]
     open_incidents = db.list_incidents(status="open", limit=50, workspace_id=workspace_id)
     open_device_ids = {i.get("root_device_id") for i in open_incidents}
+    open_names = {i.get("device_name") for i in open_incidents}
 
     incidents_created = 0
+
+    for olt in olts:
+        olt_name = olt.get("name", f"OLT-{olt['id']}")
+        if (olt.get("status") or "").lower() != "online" and olt_name not in open_names:
+            diag = f"🤖 AI NOC: OLT {olt_name} ({olt['host']}) tidak merespons SNMP UDP/{olt['snmp_port']}."
+            db.create_incident({
+                "device_name": olt_name,
+                "severity": "critical",
+                "category": "olt_down",
+                "summary": f"OLT {olt_name} Offline / Unreachable",
+                "ai_diagnosis": diag,
+                "affected_count": olt.get("total_onus") or 1,
+            }, workspace_id)
+            incidents_created += 1
+            open_names.add(olt_name)
+            if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+                await conn.send_telegram_message(
+                    settings["telegram_bot_token"],
+                    settings["telegram_chat_id"],
+                    f"🚨 <b>OLT OFFLINE</b>\n• OLT: <b>{olt_name}</b> ({olt['host']})\n• {diag}",
+                )
+        elif (olt.get("status") or "").lower() == "online":
+            # Check mass LOS on any PON port (>= 4 offline ONUs on same PON)
+            pon_rule = next((r for r in rules if r["metric"] == "olt_pon_los"), None)
+            if pon_rule:
+                onus = db.list_olt_onus(olt["id"])
+                pon_off = {}
+                for o in onus:
+                    if (o.get("status") or "").lower() != "online":
+                        p = o.get("pon_port") or "PON"
+                        pon_off[p] = pon_off.get(p, 0) + 1
+                for pon_port, cnt in pon_off.items():
+                    label = f"{olt_name} ({pon_port})"
+                    if cnt >= 4 and label not in open_names:
+                        diag = f"🤖 AI NOC: Terdeteksi {cnt} ONU offline bersamaan di {olt_name} port {pon_port}. Indikasi kabel feeder/ODP putus."
+                        db.create_incident({
+                            "device_name": label,
+                            "severity": "critical",
+                            "category": "fiber_cut",
+                            "summary": f"Mass LOS ({cnt} ONU) di {label}",
+                            "ai_diagnosis": diag,
+                            "affected_count": cnt,
+                        }, workspace_id)
+                        incidents_created += 1
+                        open_names.add(label)
+                        if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+                            await conn.send_telegram_message(
+                                settings["telegram_bot_token"],
+                                settings["telegram_chat_id"],
+                                f"🔴 <b>INDIKASI FIBER PUTUS (MASS LOS)</b>\n• OLT: <b>{label}</b>\n• Terdampak: <b>{cnt} ONU</b>\n• {diag}",
+                            )
 
     for dev in devices:
         dev_id = dev.get("id")

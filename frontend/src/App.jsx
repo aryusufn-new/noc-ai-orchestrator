@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AppLayout from './layouts/AppLayout';
 import CommandCenter from './pages/CommandCenter';
 import Devices from './pages/Devices';
+import Olts from './pages/Olts';
 import AiChat from './pages/AiChat';
 import Approvals from './pages/Approvals';
 import Rules from './pages/Rules';
@@ -15,6 +16,7 @@ export default function App() {
         <Route path="/" element={<AppLayout />}>
           <Route index element={<CommandCenter />} />
           <Route path="devices" element={<Devices />} />
+          <Route path="olts" element={<Olts />} />
           <Route path="chat" element={<AiChat />} />
           <Route path="approvals" element={<Approvals />} />
           <Route path="rules" element={<Rules />} />
