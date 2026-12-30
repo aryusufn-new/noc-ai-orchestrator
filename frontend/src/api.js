@@ -83,6 +83,7 @@ export const getMonitorDetail = (id) => api.get(`/monitors/${id}`);
 export const createMonitor = (data) => api.post('/monitors', data);
 export const testMonitor = (id) => api.post(`/monitors/${id}/test`);
 export const deleteMonitor = (id) => api.delete(`/monitors/${id}`);
+export const resetMonitorStats = (id) => api.post(`/monitors/${id}/reset-stats`);
 export const runMtr = (data) => api.post('/tools/mtr', data);
 
 export const getSettings = () => api.get('/settings');

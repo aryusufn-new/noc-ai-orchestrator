@@ -91,6 +91,10 @@ def _probe_and_update_single_monitor(mon: dict, workspace_id: int) -> dict:
     res = mk.probe_universal_target(mon["host"], mon.get("port", 0))
     new_status = "online" if res["online"] else "offline"
     db.add_monitor_sample(mon["id"], res["latency_ms"], res["packet_loss"], res["online"])
+    # Background MTR sample so clicking any host shows instant accumulated hops
+    mtr_res = mk.run_mtr_probe(mon["host"], count=1)
+    if mtr_res.get("ok") and mtr_res.get("hops"):
+        db.upsert_monitor_mtr_hops(mon["id"], mtr_res["hops"])
     return db.update_monitor(mon["id"], new_status, res["latency_ms"], res["packet_loss"], workspace_id) or mon
 
 

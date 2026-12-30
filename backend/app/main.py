@@ -166,8 +166,9 @@ class MonitorCreate(BaseModel):
 
 class MtrRequest(BaseModel):
     target: str
+    monitor_id: Optional[int] = None
     device_id: Optional[int] = None
-    count: int = 3
+    count: int = 1
 
 
 # ── Public Endpoints ──
@@ -719,6 +720,15 @@ def delete_monitor_endpoint(monitor_id: int):
     return {"message": "Monitor berhasil dihapus"}
 
 
+@protected.post("/monitors/{monitor_id}/reset-stats")
+def reset_monitor_stats_endpoint(monitor_id: int):
+    mon = db.get_monitor(monitor_id, 1)
+    if not mon:
+        raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
+    db.reset_monitor_stats(monitor_id)
+    return db.get_monitor(monitor_id, 1)
+
+
 @protected.post("/tools/mtr")
 async def run_mtr_endpoint(body: MtrRequest):
     router = None
@@ -726,7 +736,19 @@ async def run_mtr_endpoint(body: MtrRequest):
         router = db.get_device(body.device_id, 1)
         if not router:
             raise HTTPException(status_code=404, detail="Router sumber tidak ditemukan")
-    return await asyncio.to_thread(mk.run_mtr_probe, body.target, body.count, router)
+    res = await asyncio.to_thread(mk.run_mtr_probe, body.target, body.count, router)
+    if body.monitor_id and res.get("ok") and res.get("hops"):
+        db.upsert_monitor_mtr_hops(body.monitor_id, res["hops"])
+        last_hop = res["hops"][-1]
+        try:
+            cur_ms = float(str(last_hop.get("last")).replace("ms", "").strip())
+            is_up = last_hop.get("address") != "*" and float(last_hop.get("loss") or 0) < 100
+        except Exception:
+            cur_ms = None
+            is_up = False
+        db.add_monitor_sample(body.monitor_id, cur_ms, int(last_hop.get("loss") or 0), is_up)
+        res["hops"] = db.get_monitor_mtr_hops(body.monitor_id)
+    return res
 
 
 @protected.get("/settings")

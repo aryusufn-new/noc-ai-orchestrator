@@ -2,20 +2,20 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Plus,
   Search,
-  RefreshCw,
   Trash2,
   ArrowLeft,
   Download,
   Play,
-  Square,
+  Pause,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import {
   getMonitors,
   getMonitorDetail,
   createMonitor,
-  testMonitor,
   deleteMonitor,
+  resetMonitorStats,
   getDevices,
   runMtr,
 } from '../api';
@@ -38,11 +38,7 @@ function MiniSparkline({ history = [] }) {
         const isLoss = !item.online || item.packet_loss > 0;
         const lat = Number(item.latency_ms || 0);
         const pct = isLoss ? 100 : Math.max(15, Math.min(100, Math.round((lat / maxLat) * 100)));
-        const color = isLoss
-          ? 'bg-red-500'
-          : lat >= 100
-          ? 'bg-amber-400'
-          : 'bg-emerald-500';
+        const color = isLoss ? 'bg-red-500' : lat >= 100 ? 'bg-amber-400' : 'bg-emerald-500';
         return (
           <div
             key={idx}
@@ -56,6 +52,94 @@ function MiniSparkline({ history = [] }) {
   );
 }
 
+function DestinationLatencyChart({ history = [], baseMs }) {
+  const slots = 100;
+  const data = history.slice(-slots);
+  const validLats = data.filter((h) => h.latency_ms != null).map((h) => Number(h.latency_ms));
+  const maxLat = Math.max(25, Math.ceil((Math.max(0, ...validLats) * 1.25) / 5) * 5);
+
+  const width = 900;
+  const height = 170;
+  const padLeft = 42;
+  const padRight = 10;
+  const padTop = 10;
+  const padBottom = 18;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const yTicks = [0, Math.round(maxLat * 0.25), Math.round(maxLat * 0.5), Math.round(maxLat * 0.75), maxLat];
+  const baseVal = baseMs != null ? Number(baseMs) : null;
+  const baseY = baseVal != null ? padTop + plotH - Math.min(1, Math.max(0, baseVal / maxLat)) * plotH : null;
+
+  // Build polyline points for valid latency samples (right-aligned over `slots`)
+  const offset = slots - data.length;
+  const points = [];
+  const lossX = [];
+  data.forEach((h, idx) => {
+    const x = padLeft + ((offset + idx) / Math.max(1, slots - 1)) * plotW;
+    const isLoss = !h.online || h.packet_loss > 0 || h.latency_ms == null;
+    if (isLoss) {
+      lossX.push(x);
+    } else {
+      const y = padTop + plotH - Math.min(1, Math.max(0, Number(h.latency_ms) / maxLat)) * plotH;
+      points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+  });
+
+  return (
+    <div className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-44 overflow-visible">
+        {/* Horizontal Gridlines & Y Labels */}
+        {yTicks.map((t, i) => {
+          const y = padTop + plotH - (t / maxLat) * plotH;
+          return (
+            <g key={i}>
+              <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="#1e293b" strokeWidth="1" />
+              <text x={padLeft - 6} y={y + 3} textAnchor="end" fill="#64748b" fontSize="9" fontFamily="monospace">
+                {t} ms
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Baseline Dashed Line */}
+        {baseY !== null && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={baseY}
+              x2={width - padRight}
+              y2={baseY}
+              stroke="#475569"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            <text x={padLeft + 6} y={baseY - 4} fill="#94a3b8" fontSize="9" fontFamily="monospace">
+              baseline {baseVal} ms
+            </text>
+          </g>
+        )}
+
+        {/* Red Vertical Loss Lines */}
+        {lossX.map((x, idx) => (
+          <line key={idx} x1={x} y1={padTop} x2={x} y2={padTop + plotH} stroke="#ef4444" strokeWidth="1.5" opacity="0.7" />
+        ))}
+
+        {/* Latency Curve */}
+        {points.length > 1 && (
+          <polyline
+            fill="none"
+            stroke="#4ade80"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+            points={points.join(' ')}
+          />
+        )}
+      </svg>
+    </div>
+  );
+}
+
 export default function Monitors() {
   const [monitors, setMonitors] = useState([]);
   const [devices, setDevices] = useState([]);
@@ -63,19 +147,20 @@ export default function Monitors() {
   const [catFilter, setCatFilter] = useState('all');
   const [showAdd, setShowAdd] = useState(false);
 
-  // Add form
   const [name, setName] = useState('');
   const [category, setCategory] = useState('dns');
   const [host, setHost] = useState('');
   const [port, setPort] = useState(0);
 
-  // Selected Host Detail View (Foto 2)
+  // Detail view state
   const [selectedMonitor, setSelectedMonitor] = useState(null);
   const [mtrSourceId, setMtrSourceId] = useState('');
-  const [mtrData, setMtrData] = useState(null);
-  const [mtrLoading, setMtrLoading] = useState(false);
-  const [mtrLive, setMtrLive] = useState(false);
+  const [mtrHops, setMtrHops] = useState([]);
+  const [mtrError, setMtrError] = useState(null);
+  const [mtrLive, setMtrLive] = useState(true);
+  const [intervalSec, setIntervalSec] = useState(2);
   const mtrTimerRef = useRef(null);
+  const inFlightRef = useRef(false);
 
   const loadMonitors = async () => {
     const res = await getMonitors();
@@ -89,51 +174,55 @@ export default function Monitors() {
     return () => clearInterval(pollUi);
   }, []);
 
-  const openHostDetail = async (mon) => {
-    setSelectedMonitor(mon);
-    setMtrData(null);
-    setMtrLive(false);
-    setMtrLoading(true);
-    try {
-      const [detRes, mtrRes] = await Promise.all([
-        getMonitorDetail(mon.id),
-        runMtr({
-          target: mon.host,
-          device_id: mtrSourceId ? Number(mtrSourceId) : null,
-          count: 1,
-        }),
-      ]);
-      if (detRes?.data) setSelectedMonitor(detRes.data);
-      setMtrData(mtrRes.data);
-    } finally {
-      setMtrLoading(false);
-    }
-  };
-
-  const executeMtr = async (targetHost, srcId) => {
-    if (!targetHost) return;
-    setMtrLoading(true);
+  const executeMtrTick = async (mon, srcId) => {
+    if (!mon || inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const [mtrRes, monRes] = await Promise.all([
         runMtr({
-          target: targetHost,
+          target: mon.host,
+          monitor_id: mon.id,
           device_id: srcId ? Number(srcId) : null,
-          count: 2,
+          count: 1,
         }),
-        selectedMonitor ? getMonitorDetail(selectedMonitor.id) : Promise.resolve(null),
+        getMonitorDetail(mon.id),
       ]);
-      setMtrData(mtrRes.data);
-      if (monRes?.data) setSelectedMonitor(monRes.data);
+      if (mtrRes.data?.ok) {
+        setMtrHops(mtrRes.data.hops || []);
+        setMtrError(null);
+      } else if (mtrRes.data?.error) {
+        setMtrError(mtrRes.data.error);
+      }
+      if (monRes?.data) {
+        setSelectedMonitor(monRes.data);
+        if (!mtrRes.data?.hops?.length && monRes.data.mtr_hops?.length) {
+          setMtrHops(monRes.data.mtr_hops);
+        }
+      }
     } finally {
-      setMtrLoading(false);
+      inFlightRef.current = false;
     }
+  };
+
+  const openHostDetail = async (mon) => {
+    setSelectedMonitor(mon);
+    setMtrHops([]);
+    setMtrError(null);
+    setMtrLive(true);
+    // Immediately load stored accumulated MTR hops (0ms!)
+    const det = await getMonitorDetail(mon.id);
+    if (det?.data) {
+      setSelectedMonitor(det.data);
+      setMtrHops(det.data.mtr_hops || []);
+    }
+    executeMtrTick(mon, mtrSourceId);
   };
 
   useEffect(() => {
     if (mtrLive && selectedMonitor) {
       mtrTimerRef.current = setInterval(() => {
-        executeMtr(selectedMonitor.host, mtrSourceId);
-      }, 4000);
+        executeMtrTick(selectedMonitor, mtrSourceId);
+      }, intervalSec * 1000);
     } else if (mtrTimerRef.current) {
       clearInterval(mtrTimerRef.current);
       mtrTimerRef.current = null;
@@ -141,7 +230,7 @@ export default function Monitors() {
     return () => {
       if (mtrTimerRef.current) clearInterval(mtrTimerRef.current);
     };
-  }, [mtrLive, selectedMonitor?.id, mtrSourceId]);
+  }, [mtrLive, selectedMonitor?.id, mtrSourceId, intervalSec]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -155,18 +244,28 @@ export default function Monitors() {
   };
 
   const handleDelete = async (e, id, mName) => {
-    e.stopPropagation();
+    if (e) e.stopPropagation();
     if (window.confirm(`Hapus target "${mName}"?`)) {
       await deleteMonitor(id);
-      if (selectedMonitor?.id === id) setSelectedMonitor(null);
+      if (selectedMonitor?.id === id) {
+        setMtrLive(false);
+        setSelectedMonitor(null);
+      }
       loadMonitors();
     }
   };
 
+  const handleResetStats = async () => {
+    if (!selectedMonitor) return;
+    const res = await resetMonitorStats(selectedMonitor.id);
+    setSelectedMonitor(res.data);
+    setMtrHops([]);
+  };
+
   const handleExportCsv = () => {
-    if (!mtrData?.hops?.length) return;
+    if (!mtrHops.length) return;
     const header = 'Hop,Count,IP,Avg,Min,Cur,Max,Jitter,PL%\n';
-    const rows = mtrData.hops
+    const rows = mtrHops
       .map((h) => `${h.hop},${h.sent},${h.address},${h.avg},${h.best},${h.last},${h.worst},${h.jitter ?? 0},${h.loss}`)
       .join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
@@ -178,46 +277,67 @@ export default function Monitors() {
     URL.revokeObjectURL(url);
   };
 
-  // ── DETAIL VIEW (Foto 2) ──
+  // ── DETAIL VIEW (Exact dumPing style) ──
   if (selectedMonitor) {
     const isOk = (selectedMonitor.status || '').toLowerCase() === 'online';
     const hist = selectedMonitor.history || [];
-    const validLats = hist.filter((h) => h.latency_ms != null).map((h) => Number(h.latency_ms));
-    const maxChartLat = Math.max(100, ...validLats);
+    const maxHopMs = Math.max(
+      25,
+      ...mtrHops.map((h) => parseFloat(h.worst) || 0)
+    );
+    const scaleMax = Math.ceil(maxHopMs / 25) * 25;
 
     return (
-      <div className="space-y-5">
-        {/* Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => { setMtrLive(false); setSelectedMonitor(null); }}
-              className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-extrabold text-white">{selectedMonitor.name}</h1>
-                <span className="text-xs font-mono text-slate-400">({selectedMonitor.host})</span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-bold uppercase">
-                  {selectedMonitor.category}
-                </span>
-                <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                  isOk ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-red-500/20 text-red-300 border border-red-500/30'
-                }`}>
-                  {isOk ? 'OK' : 'DOWN'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Last: {selectedMonitor.latency_ms ?? '-'} ms • Avg: {selectedMonitor.avg_ms ?? '-'} ms • Base: {selectedMonitor.base_ms ?? '-'} ms
-              </p>
-            </div>
+      <div className="space-y-4">
+        {/* Top Title */}
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => { setMtrLive(false); setSelectedMonitor(null); }}
+            className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl font-extrabold text-white">{selectedMonitor.name}</h1>
+            <span className="text-xs font-mono text-slate-400">{selectedMonitor.host}</span>
+            <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-bold uppercase">
+              {selectedMonitor.category}
+            </span>
+            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+              isOk ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-red-500/20 text-red-300 border border-red-500/30'
+            }`}>
+              {isOk ? 'OK' : 'DOWN'}
+            </span>
           </div>
+        </div>
 
+        {/* Controls Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setMtrLive((v) => !v)}
+              className="px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-bold text-white flex items-center gap-1.5"
+            >
+              {mtrLive ? <Pause className="w-3.5 h-3.5 text-amber-400" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+              <span>{mtrLive ? 'Pause' : 'Resume'}</span>
+            </button>
+
+            <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs">
+              <span className="text-slate-400">Interval</span>
+              <select
+                className="bg-transparent text-white font-bold focus:outline-none"
+                value={intervalSec}
+                onChange={(e) => setIntervalSec(Number(e.target.value))}
+              >
+                <option value={1} className="bg-slate-900">1 s</option>
+                <option value={2} className="bg-slate-900">2 s</option>
+                <option value={4} className="bg-slate-900">4 s</option>
+                <option value={10} className="bg-slate-900">10 s</option>
+              </select>
+            </div>
+
             <select
-              className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
               value={mtrSourceId}
               onChange={(e) => setMtrSourceId(e.target.value)}
             >
@@ -226,81 +346,81 @@ export default function Monitors() {
                 <option key={d.id} value={d.id}>Router: {d.name}</option>
               ))}
             </select>
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => executeMtr(selectedMonitor.host, mtrSourceId)}
-              disabled={mtrLoading}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1.5"
+              onClick={handleResetStats}
+              className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${mtrLoading ? 'animate-spin' : ''}`} />
-              <span>Trace</span>
-            </button>
-            <button
-              onClick={() => setMtrLive((v) => !v)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
-                mtrLive ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-              }`}
-            >
-              {mtrLive ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{mtrLive ? 'Stop Live' : 'Live (4s)'}</span>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset stats</span>
             </button>
             <button
               onClick={handleExportCsv}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-bold text-slate-200 flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
             </button>
+            <button
+              onClick={(e) => handleDelete(e, selectedMonitor.id, selectedMonitor.name)}
+              className="px-3 py-1.5 rounded-xl bg-red-500/10 border border-red-500/30 hover:bg-red-500/20 text-xs font-semibold text-red-300"
+            >
+              Delete
+            </button>
           </div>
         </div>
 
-        {/* MTR Hop Table (Foto 2) */}
+        {/* MTR Hop Table */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-          {mtrData && !mtrData.ok && (
-            <div className="p-4 text-xs text-red-300 bg-red-500/10 border-b border-red-500/20">
-              {mtrData.error}
+          {mtrError && (
+            <div className="p-3 text-xs text-red-300 bg-red-500/10 border-b border-red-500/20">
+              {mtrError}
             </div>
           )}
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                 <tr>
-                  <th className="py-2.5 px-4">Hop</th>
-                  <th className="py-2.5 px-3">Count</th>
-                  <th className="py-2.5 px-4">IP</th>
-                  <th className="py-2.5 px-3 text-right">Avg</th>
-                  <th className="py-2.5 px-3 text-right">Min</th>
-                  <th className="py-2.5 px-3 text-right">Cur</th>
-                  <th className="py-2.5 px-3 text-right">Max</th>
-                  <th className="py-2.5 px-3 text-right">Jitter</th>
-                  <th className="py-2.5 px-3 text-right">PL%</th>
-                  <th className="py-2.5 px-4 w-56">Latency (0 – 100 ms)</th>
+                  <th className="py-2 px-4">Hop</th>
+                  <th className="py-2 px-3">Count</th>
+                  <th className="py-2 px-4">IP</th>
+                  <th className="py-2 px-3 text-right">Avg</th>
+                  <th className="py-2 px-3 text-right">Min</th>
+                  <th className="py-2 px-3 text-right">Cur</th>
+                  <th className="py-2 px-3 text-right">Max</th>
+                  <th className="py-2 px-3 text-right">Jitter</th>
+                  <th className="py-2 px-3 text-right">PL%</th>
+                  <th className="py-2 px-4 w-56">Latency (0 – {scaleMax} ms)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80 font-mono">
-                {(mtrData?.hops || []).map((h) => {
+              <tbody className="divide-y divide-slate-800/70 font-mono">
+                {mtrHops.map((h) => {
                   const minV = parseFloat(h.best) || 0;
                   const maxV = parseFloat(h.worst) || 0;
                   const avgV = parseFloat(h.avg) || 0;
-                  const leftPct = Math.min(95, Math.max(0, minV));
-                  const widthPct = Math.min(100 - leftPct, Math.max(2, maxV - minV));
-                  const avgPct = Math.min(98, Math.max(1, avgV));
+                  const leftPct = Math.min(96, Math.max(0, (minV / scaleMax) * 100));
+                  const widthPct = Math.min(100 - leftPct, Math.max(2, ((maxV - minV) / scaleMax) * 100));
+                  const avgPct = Math.min(98, Math.max(1, (avgV / scaleMax) * 100));
+                  const pl = Number(h.loss || 0);
 
                   return (
                     <tr key={h.hop} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 text-slate-400">{h.hop}</td>
-                      <td className="py-2.5 px-3 text-slate-400">{h.sent}</td>
-                      <td className="py-2.5 px-4 text-white font-semibold">{h.address}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-200">{h.avg}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-400">{h.best}</td>
-                      <td className="py-2.5 px-3 text-right text-emerald-300">{h.last}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-400">{h.worst}</td>
-                      <td className="py-2.5 px-3 text-right text-slate-400">{h.jitter ?? '-'}</td>
-                      <td className={`py-2.5 px-3 text-right font-bold ${
-                        h.loss > 0 ? 'bg-red-600/80 text-white' : 'text-slate-300'
+                      <td className="py-2 px-4 text-slate-400">{h.hop}</td>
+                      <td className="py-2 px-3 text-slate-400">{h.sent}</td>
+                      <td className="py-2 px-4 text-white font-semibold">{h.address}</td>
+                      <td className="py-2 px-3 text-right text-slate-200">{h.avg}</td>
+                      <td className="py-2 px-3 text-right text-slate-400">{h.best}</td>
+                      <td className="py-2 px-3 text-right text-emerald-300">{h.last}</td>
+                      <td className="py-2 px-3 text-right text-slate-400">{h.worst}</td>
+                      <td className="py-2 px-3 text-right text-slate-400">{h.jitter ?? 0}</td>
+                      <td className={`py-2 px-3 text-right font-bold ${
+                        pl >= 30 ? 'bg-red-600/80 text-white' : pl > 0 ? 'bg-red-900/50 text-red-200' : 'text-slate-300'
                       }`}>
-                        {Number(h.loss).toFixed(1)}
+                        {pl.toFixed(1)}
                       </td>
-                      <td className="py-2.5 px-4">
+                      <td className="py-2 px-4">
                         <div className="relative h-3 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
                           <div
                             className="absolute top-0.5 bottom-0.5 bg-emerald-600/60 rounded-full"
@@ -315,10 +435,10 @@ export default function Monitors() {
                     </tr>
                   );
                 })}
-                {(!mtrData?.hops || mtrData.hops.length === 0) && (
+                {mtrHops.length === 0 && (
                   <tr>
                     <td colSpan={10} className="py-8 text-center text-slate-500 font-sans">
-                      {mtrLoading ? 'Menjalankan MTR traceroute...' : 'Belum ada data hop. Klik Trace untuk memulai.'}
+                      Mengumpulkan data hop MTR...
                     </td>
                   </tr>
                 )}
@@ -327,15 +447,15 @@ export default function Monitors() {
           </div>
         </div>
 
-        {/* Destination Latency History Chart (Foto 2 bottom) */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+        {/* Destination Latency Line Chart */}
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">
               <h3 className="text-xs font-bold text-white">
                 Destination latency — {selectedMonitor.port > 0 ? `TCP:${selectedMonitor.port}` : 'ICMP'}
               </h3>
               <span className="text-[11px] font-mono text-slate-400">
-                baseline {selectedMonitor.base_ms ?? '-'} ms
+                ({hist.length} samples)
               </span>
             </div>
             <div className="flex items-center gap-4 text-[11px] text-slate-400">
@@ -345,32 +465,7 @@ export default function Monitors() {
             </div>
           </div>
 
-          <div className="h-44 bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-end gap-[3px] relative">
-            {(() => {
-              const slots = 80;
-              const padded = [
-                ...Array(Math.max(0, slots - hist.length)).fill(null),
-                ...hist.slice(-slots),
-              ];
-              return padded.map((h, i) => {
-                if (!h) {
-                  return <div key={i} className="flex-1 h-[2px] bg-slate-800/50 rounded-t-[1px]" />;
-                }
-                const isLoss = !h.online || h.packet_loss > 0;
-                const lat = Number(h.latency_ms || 0);
-                const pct = isLoss ? 100 : Math.max(8, Math.min(100, Math.round((lat / maxChartLat) * 100)));
-                const color = isLoss ? 'bg-red-500/80' : lat >= 100 ? 'bg-amber-400' : 'bg-emerald-500';
-                return (
-                  <div
-                    key={i}
-                    style={{ height: `${pct}%` }}
-                    title={`${h.created_at}: ${isLoss ? `Loss ${h.packet_loss}%` : `${lat} ms`}`}
-                    className={`flex-1 rounded-t-[2px] ${color}`}
-                  />
-                );
-              });
-            })()}
-          </div>
+          <DestinationLatencyChart history={hist} baseMs={selectedMonitor.base_ms} />
         </div>
       </div>
     );
@@ -401,7 +496,6 @@ export default function Monitors() {
 
   return (
     <div className="space-y-5">
-      {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <button
@@ -430,7 +524,6 @@ export default function Monitors() {
           </div>
         </div>
 
-        {/* Category Filter Pills */}
         <div className="flex flex-wrap items-center gap-1.5">
           {categories.map((c) => (
             <button
@@ -448,7 +541,6 @@ export default function Monitors() {
         </div>
       </div>
 
-      {/* Add Target Modal / Inline Form */}
       {showAdd && (
         <form onSubmit={handleAdd} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
           <div className="md:col-span-2">
@@ -508,7 +600,6 @@ export default function Monitors() {
         </form>
       )}
 
-      {/* Grouped 4-Column Wallboard Tiles */}
       {Object.entries(grouped).map(([catName, items]) => {
         const okCount = items.filter((i) => (i.status || '').toLowerCase() === 'online').length;
         return (

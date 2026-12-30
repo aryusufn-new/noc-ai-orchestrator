@@ -243,6 +243,24 @@ def init_db():
         )
     """)
 
+    # Accumulated MTR Hop Stats per Monitor
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS monitor_mtr_hops (
+            monitor_id INTEGER NOT NULL,
+            hop INTEGER NOT NULL,
+            address TEXT NOT NULL DEFAULT '*',
+            count INTEGER NOT NULL DEFAULT 0,
+            loss_count INTEGER NOT NULL DEFAULT 0,
+            sum_ms REAL NOT NULL DEFAULT 0,
+            min_ms REAL,
+            cur_ms REAL,
+            max_ms REAL,
+            jitter_ms REAL DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (monitor_id, hop)
+        )
+    """)
+
     conn.commit()
 
     # Seed default admin user if empty
@@ -887,12 +905,96 @@ def get_monitor(monitor_id: int, workspace_id: int = 1) -> dict | None:
     if not row:
         return None
     d = dict(row)
-    hist = get_monitor_history(d["id"], limit=100)
+    hist = get_monitor_history(d["id"], limit=120)
     lat_vals = [h["latency_ms"] for h in hist if h.get("latency_ms") is not None]
     d["history"] = hist
     d["avg_ms"] = round(sum(lat_vals) / len(lat_vals), 2) if lat_vals else d.get("latency_ms")
     d["base_ms"] = round(min(lat_vals), 2) if lat_vals else d.get("latency_ms")
+    d["mtr_hops"] = get_monitor_mtr_hops(d["id"])
     return d
+
+
+def _to_float_ms(val) -> float | None:
+    if val is None or val in ("-", "*"):
+        return None
+    try:
+        return float(str(val).replace("ms", "").strip())
+    except Exception:
+        return None
+
+
+def upsert_monitor_mtr_hops(monitor_id: int, hops: list):
+    if not hops:
+        return
+    conn = get_db()
+    for h in hops:
+        hop_num = int(h["hop"])
+        addr = h.get("address") or "*"
+        cur_ms = _to_float_ms(h.get("last"))
+        is_loss = addr == "*" or float(h.get("loss") or 0) >= 100.0 or cur_ms is None
+
+        existing = conn.execute(
+            "SELECT * FROM monitor_mtr_hops WHERE monitor_id = ? AND hop = ?",
+            (monitor_id, hop_num),
+        ).fetchone()
+
+        if existing:
+            ex = dict(existing)
+            new_cnt = ex["count"] + 1
+            new_loss = ex["loss_count"] + (1 if is_loss else 0)
+            new_sum = ex["sum_ms"] + (cur_ms if cur_ms is not None else 0.0)
+            new_min = min(ex["min_ms"], cur_ms) if (ex["min_ms"] is not None and cur_ms is not None) else (cur_ms if cur_ms is not None else ex["min_ms"])
+            new_max = max(ex["max_ms"], cur_ms) if (ex["max_ms"] is not None and cur_ms is not None) else (cur_ms if cur_ms is not None else ex["max_ms"])
+            prev_cur = ex["cur_ms"]
+            jitter = round(abs(cur_ms - prev_cur), 2) if (cur_ms is not None and prev_cur is not None) else (ex["jitter_ms"] or 0.0)
+            final_addr = addr if addr != "*" else ex["address"]
+            conn.execute("""
+                UPDATE monitor_mtr_hops
+                SET address = ?, count = ?, loss_count = ?, sum_ms = ?, min_ms = ?, cur_ms = ?, max_ms = ?, jitter_ms = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE monitor_id = ? AND hop = ?
+            """, (final_addr, new_cnt, new_loss, new_sum, new_min, cur_ms, new_max, jitter, monitor_id, hop_num))
+        else:
+            conn.execute("""
+                INSERT INTO monitor_mtr_hops (monitor_id, hop, address, count, loss_count, sum_ms, min_ms, cur_ms, max_ms, jitter_ms)
+                VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 0)
+            """, (monitor_id, hop_num, addr, 1 if is_loss else 0, cur_ms or 0.0, cur_ms, cur_ms, cur_ms))
+    conn.commit()
+    conn.close()
+
+
+def get_monitor_mtr_hops(monitor_id: int) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM monitor_mtr_hops WHERE monitor_id = ? ORDER BY hop ASC",
+        (monitor_id,),
+    ).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        ok_cnt = max(1, d["count"] - d["loss_count"])
+        avg_v = round(d["sum_ms"] / ok_cnt, 2) if d["sum_ms"] > 0 else None
+        pl_pct = round((d["loss_count"] / max(1, d["count"])) * 100.0, 1)
+        out.append({
+            "hop": d["hop"],
+            "sent": d["count"],
+            "address": d["address"],
+            "avg": avg_v if avg_v is not None else "-",
+            "best": round(d["min_ms"], 2) if d["min_ms"] is not None else "-",
+            "last": round(d["cur_ms"], 2) if d["cur_ms"] is not None else "*",
+            "worst": round(d["max_ms"], 2) if d["max_ms"] is not None else "-",
+            "jitter": round(d["jitter_ms"] or 0.0, 2),
+            "loss": pl_pct,
+        })
+    return out
+
+
+def reset_monitor_stats(monitor_id: int):
+    conn = get_db()
+    conn.execute("DELETE FROM monitor_mtr_hops WHERE monitor_id = ?", (monitor_id,))
+    conn.execute("DELETE FROM monitor_history WHERE monitor_id = ?", (monitor_id,))
+    conn.commit()
+    conn.close()
 
 
 def add_monitor(data: dict, workspace_id: int = 1) -> dict:
@@ -932,6 +1034,7 @@ def update_monitor(monitor_id: int, status: str, latency_ms: float | None, packe
 def delete_monitor(monitor_id: int, workspace_id: int = 1) -> bool:
     conn = get_db()
     conn.execute("DELETE FROM monitor_history WHERE monitor_id = ?", (monitor_id,))
+    conn.execute("DELETE FROM monitor_mtr_hops WHERE monitor_id = ?", (monitor_id,))
     cur = conn.execute("DELETE FROM monitors WHERE id = ? AND workspace_id = ?", (monitor_id, workspace_id))
     conn.commit()
     conn.close()
