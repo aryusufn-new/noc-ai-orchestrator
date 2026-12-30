@@ -249,6 +249,7 @@ def init_db():
             monitor_id INTEGER NOT NULL,
             hop INTEGER NOT NULL,
             address TEXT NOT NULL DEFAULT '*',
+            hostname TEXT DEFAULT '',
             count INTEGER NOT NULL DEFAULT 0,
             loss_count INTEGER NOT NULL DEFAULT 0,
             sum_ms REAL NOT NULL DEFAULT 0,
@@ -260,6 +261,10 @@ def init_db():
             PRIMARY KEY (monitor_id, hop)
         )
     """)
+    try:
+        cur.execute("ALTER TABLE monitor_mtr_hops ADD COLUMN hostname TEXT DEFAULT ''")
+    except Exception:
+        pass
 
     conn.commit()
 
@@ -930,6 +935,7 @@ def upsert_monitor_mtr_hops(monitor_id: int, hops: list):
     for h in hops:
         hop_num = int(h["hop"])
         addr = h.get("address") or "*"
+        hname = h.get("hostname") or ""
         cur_ms = _to_float_ms(h.get("last"))
         is_loss = addr == "*" or float(h.get("loss") or 0) >= 100.0 or cur_ms is None
 
@@ -948,16 +954,17 @@ def upsert_monitor_mtr_hops(monitor_id: int, hops: list):
             prev_cur = ex["cur_ms"]
             jitter = round(abs(cur_ms - prev_cur), 2) if (cur_ms is not None and prev_cur is not None) else (ex["jitter_ms"] or 0.0)
             final_addr = addr if addr != "*" else ex["address"]
+            final_hname = hname or ex.get("hostname") or ""
             conn.execute("""
                 UPDATE monitor_mtr_hops
-                SET address = ?, count = ?, loss_count = ?, sum_ms = ?, min_ms = ?, cur_ms = ?, max_ms = ?, jitter_ms = ?, updated_at = CURRENT_TIMESTAMP
+                SET address = ?, hostname = ?, count = ?, loss_count = ?, sum_ms = ?, min_ms = ?, cur_ms = ?, max_ms = ?, jitter_ms = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE monitor_id = ? AND hop = ?
-            """, (final_addr, new_cnt, new_loss, new_sum, new_min, cur_ms, new_max, jitter, monitor_id, hop_num))
+            """, (final_addr, final_hname, new_cnt, new_loss, new_sum, new_min, cur_ms, new_max, jitter, monitor_id, hop_num))
         else:
             conn.execute("""
-                INSERT INTO monitor_mtr_hops (monitor_id, hop, address, count, loss_count, sum_ms, min_ms, cur_ms, max_ms, jitter_ms)
-                VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 0)
-            """, (monitor_id, hop_num, addr, 1 if is_loss else 0, cur_ms or 0.0, cur_ms, cur_ms, cur_ms))
+                INSERT INTO monitor_mtr_hops (monitor_id, hop, address, hostname, count, loss_count, sum_ms, min_ms, cur_ms, max_ms, jitter_ms)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 0)
+            """, (monitor_id, hop_num, addr, hname, 1 if is_loss else 0, cur_ms or 0.0, cur_ms, cur_ms, cur_ms))
     conn.commit()
     conn.close()
 
@@ -979,6 +986,7 @@ def get_monitor_mtr_hops(monitor_id: int) -> list:
             "hop": d["hop"],
             "sent": d["count"],
             "address": d["address"],
+            "hostname": d.get("hostname") or "",
             "avg": avg_v if avg_v is not None else "-",
             "best": round(d["min_ms"], 2) if d["min_ms"] is not None else "-",
             "last": round(d["cur_ms"], 2) if d["cur_ms"] is not None else "*",

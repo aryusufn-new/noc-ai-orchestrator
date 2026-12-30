@@ -342,6 +342,29 @@ def probe_universal_target(host: str, port: int = 0) -> Dict[str, Any]:
         return {"online": False, "latency_ms": None, "packet_loss": 100}
 
 
+_rdns_cache: Dict[str, str] = {}
+
+
+def resolve_rdns(ip: str) -> str:
+    """Fast cached reverse DNS lookup for an IP address."""
+    addr = (ip or "").strip()
+    if not addr or addr == "*" or not re.match(r"^\d+\.\d+\.\d+\.\d+$", addr):
+        return ""
+    if addr in _rdns_cache:
+        return _rdns_cache[addr]
+    old_to = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(0.8)
+        host, _, _ = socket.gethostbyaddr(addr)
+        _rdns_cache[addr] = host
+        return host
+    except Exception:
+        _rdns_cache[addr] = ""
+        return ""
+    finally:
+        socket.setdefaulttimeout(old_to)
+
+
 def run_mtr_probe(
     target: str,
     count: int = 3,
@@ -394,9 +417,11 @@ def run_mtr_probe(
                     jitter_v = round(max(0.0, (float(worst_raw) - float(best_raw)) / 2.0), 2) if (best_raw and worst_raw) else None
                 except Exception:
                     jitter_v = None
+                addr_s = h.get("address") or "*"
                 hops.append({
                     "hop": idx,
-                    "address": h.get("address") or "*",
+                    "address": addr_s,
+                    "hostname": resolve_rdns(addr_s),
                     "loss": float(str(h.get("loss") or "0").replace("%", "")) if h.get("loss") is not None else 0.0,
                     "sent": int(h.get("sent") or count),
                     "last": h.get("last") or "-",
@@ -431,9 +456,11 @@ def run_mtr_probe(
                 best_v = float(m.group(7))
                 worst_v = float(m.group(8))
                 jitter_v = round(max(0.0, (worst_v - best_v) / 2.0), 2)
+                addr_s = m.group(2)
                 hops.append({
                     "hop": int(m.group(1)),
-                    "address": m.group(2),
+                    "address": addr_s,
+                    "hostname": resolve_rdns(addr_s),
                     "loss": float(m.group(3)),
                     "sent": int(m.group(4)),
                     "last": float(m.group(5)),

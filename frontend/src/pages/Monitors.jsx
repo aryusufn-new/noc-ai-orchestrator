@@ -409,7 +409,16 @@ export default function Monitors() {
                     <tr key={h.hop} className="hover:bg-slate-800/40">
                       <td className="py-2 px-4 text-slate-400">{h.hop}</td>
                       <td className="py-2 px-3 text-slate-400">{h.sent}</td>
-                      <td className="py-2 px-4 text-white font-semibold">{h.address}</td>
+                      <td className="py-2 px-4">
+                        {h.hostname ? (
+                          <div>
+                            <span className="text-white font-semibold">{h.hostname}</span>{' '}
+                            <span className="text-slate-400">({h.address})</span>
+                          </div>
+                        ) : (
+                          <span className="text-white font-semibold">{h.address}</span>
+                        )}
+                      </td>
                       <td className="py-2 px-3 text-right text-slate-200">{h.avg}</td>
                       <td className="py-2 px-3 text-right text-slate-400">{h.best}</td>
                       <td className="py-2 px-3 text-right text-emerald-300">{h.last}</td>
