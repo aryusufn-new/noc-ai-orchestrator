@@ -1,0 +1,170 @@
+import uuid
+from datetime import datetime, timedelta
+from typing import Dict, Any
+
+from . import database as db
+from . import connectors as conn
+from . import ai_agent
+
+poller_state: Dict[str, Any] = {
+    "last_run_at": None,
+    "last_status": "idle",
+    "last_error": None,
+    "total_polls": 0,
+    "telegram_offset": 0,
+}
+
+
+def _in_cooldown(last_triggered: str | None, cooldown_min: int) -> bool:
+    if not last_triggered:
+        return False
+    try:
+        dt = datetime.strptime(last_triggered, "%Y-%m-%d %H:%M:%S")
+        return datetime.now() - dt < timedelta(minutes=cooldown_min)
+    except Exception:
+        return False
+
+
+async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
+    settings = db.get_settings(workspace_id)
+    nms_url = settings.get("nms_url", "")
+    poller_state["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    poller_state["total_polls"] += 1
+
+    fleet = await conn.fetch_nms_devices(nms_url)
+    if not fleet.get("ok"):
+        poller_state["last_status"] = "nms_unreachable"
+        poller_state["last_error"] = fleet.get("error")
+        return {"ok": False, "error": fleet.get("error"), "incidents_created": 0}
+
+    devices = fleet.get("devices", [])
+    rules = [r for r in db.list_rules(workspace_id) if r.get("is_active")]
+    open_incidents = db.list_incidents(status="open", limit=50, workspace_id=workspace_id)
+    open_device_ids = {i.get("root_device_id") for i in open_incidents}
+
+    incidents_created = 0
+
+    for dev in devices:
+        dev_id = dev.get("id")
+        dev_name = dev.get("name", f"Router-{dev_id}")
+        status = (dev.get("status") or "online").lower()
+        cpu = int(dev.get("cpu_usage") or dev.get("cpu_load") or 0)
+
+        # Rule 1: Router Offline
+        offline_rule = next((r for r in rules if r["metric"] == "router_status"), None)
+        if offline_rule and status != "online" and dev_id not in open_device_ids:
+            if not _in_cooldown(offline_rule.get("last_triggered_at"), offline_rule.get("cooldown_minutes", 5)):
+                diagnosis = (
+                    f"🤖 AI NOC: Router {dev_name} ({dev.get('ip_address') or dev.get('host')}) tidak merespons probe API/SSH/WinBox. "
+                    "Disarankan verifikasi ulang koneksi atau cek jalur upstream."
+                )
+                inc = db.create_incident({
+                    "root_device_id": dev_id,
+                    "device_name": dev_name,
+                    "severity": "critical",
+                    "category": "router_down",
+                    "summary": f"Router {dev_name} berstatus Offline",
+                    "ai_diagnosis": diagnosis,
+                    "affected_count": 1,
+                }, workspace_id)
+                incidents_created += 1
+                open_device_ids.add(dev_id)
+
+                apr_id = f"apr-{uuid.uuid4().hex[:8]}"
+                db.create_approval(
+                    apr_id,
+                    inc["id"],
+                    "test_device_connection",
+                    {"device_id": dev_id, "device_name": dev_name},
+                    f"Uji ulang konektivitas & sync resource {dev_name}",
+                    workspace_id,
+                )
+
+                if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+                    tg_text = (
+                        f"🚨 <b>NOC ALERT: ROUTER OFFLINE</b>\n"
+                        f"• Router: <b>{dev_name}</b> ({dev.get('ip_address') or dev.get('host')})\n"
+                        f"• Diagnosis: {diagnosis}\n\n"
+                        f"Klik tombol di bawah untuk test ulang koneksi:"
+                    )
+                    await conn.send_telegram_message(
+                        settings["telegram_bot_token"],
+                        settings["telegram_chat_id"],
+                        tg_text,
+                        approval_id=apr_id,
+                    )
+
+                db.log_audit("poller", "rule_triggered", offline_rule["name"], ["fetch_nms_devices"], f"Incident #{inc['id']} dibuat untuk {dev_name}", workspace_id)
+
+        # Rule 2: High CPU
+        cpu_rule = next((r for r in rules if r["metric"] == "cpu_usage"), None)
+        if cpu_rule and status == "online" and cpu > 85 and dev_id not in open_device_ids:
+            if not _in_cooldown(cpu_rule.get("last_triggered_at"), cpu_rule.get("cooldown_minutes", 15)):
+                diagnosis = f"🤖 AI NOC: Beban CPU {dev_name} mencapai {cpu}%. Cek interface traffic / queue / serangan DDoS."
+                inc = db.create_incident({
+                    "root_device_id": dev_id,
+                    "device_name": dev_name,
+                    "severity": "warning",
+                    "category": "high_cpu",
+                    "summary": f"CPU tinggi ({cpu}%) pada {dev_name}",
+                    "ai_diagnosis": diagnosis,
+                    "affected_count": 1,
+                }, workspace_id)
+                incidents_created += 1
+                if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+                    await conn.send_telegram_message(
+                        settings["telegram_bot_token"],
+                        settings["telegram_chat_id"],
+                        f"⚠️ <b>HIGH CPU ({cpu}%)</b>\n• Router: <b>{dev_name}</b>\n• {diagnosis}",
+                    )
+
+    poller_state["last_status"] = "ok"
+    poller_state["last_error"] = None
+    return {"ok": True, "devices_checked": len(devices), "incidents_created": incidents_created}
+
+
+async def poll_telegram_callbacks(workspace_id: int = 1):
+    """Lightweight long-poll free Telegram callback & chat handler."""
+    import httpx
+    settings = db.get_settings(workspace_id)
+    token = (settings.get("telegram_bot_token") or "").strip()
+    if not token:
+        return
+
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            res = await client.get(url, params={"offset": poller_state["telegram_offset"], "timeout": 1})
+            if res.status_code != 200:
+                return
+            updates = res.json().get("result", [])
+            for upd in updates:
+                poller_state["telegram_offset"] = upd["update_id"] + 1
+                if "callback_query" in upd:
+                    cb = upd["callback_query"]
+                    data = cb.get("data", "")
+                    user_handle = cb.get("from", {}).get("username") or "telegram_user"
+                    if ":" in data:
+                        action, apr_id = data.split(":", 1)
+                        if action in ("approve", "reject"):
+                            new_status = "approved" if action == "approve" else "rejected"
+                            existing = next((a for a in db.list_approvals("pending", 50, workspace_id) if a["id"] == apr_id), None)
+                            if existing:
+                                exec_res = ""
+                                if new_status == "approved":
+                                    exec_res = await ai_agent.execute_approved_tool(existing["tool_name"], existing["tool_args"], settings)
+                                db.decide_approval(apr_id, new_status, f"@{user_handle}", exec_res, workspace_id)
+                                db.log_audit(f"@{user_handle}", "telegram_approval", f"{new_status} {apr_id}", [existing["tool_name"]], exec_res or "Ditolak via Telegram", workspace_id)
+                                chat_id = cb.get("message", {}).get("chat", {}).get("id")
+                                if chat_id:
+                                    msg = f"✅ <b>Approved</b> oleh @{user_handle}\nHasil: {exec_res}" if new_status == "approved" else f"❌ <b>Ditolak</b> oleh @{user_handle}"
+                                    await conn.send_telegram_message(token, str(chat_id), msg)
+                elif "message" in upd and upd["message"].get("text"):
+                    text = upd["message"]["text"]
+                    chat_id = str(upd["message"]["chat"]["id"])
+                    if not text.startswith("/start"):
+                        resp = await ai_agent.chat_with_noc_ai(text, workspace_id)
+                        await conn.send_telegram_message(token, chat_id, resp["message"]["content"])
+    except Exception:
+        pass
+

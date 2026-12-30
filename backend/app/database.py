@@ -1,0 +1,416 @@
+import os
+import json
+import sqlite3
+from datetime import datetime, timedelta
+
+DB_PATH = (
+    os.environ.get("DATABASE_PATH")
+    or os.environ.get("ORCHESTRATOR_DB_PATH")
+    or os.path.join(os.path.dirname(__file__), "..", "noc_orchestrator.db")
+)
+
+
+def get_db():
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    if db_dir and not os.path.exists(db_dir):
+        os.makedirs(db_dir, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_db()
+    cur = conn.cursor()
+
+    # Settings (Workspace-ready: default workspace_id = 1)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            workspace_id INTEGER PRIMARY KEY,
+            nms_url TEXT DEFAULT 'http://host.docker.internal:8082/api',
+            dashboard_url TEXT DEFAULT 'http://host.docker.internal:8080/api',
+            dashboard_token TEXT DEFAULT '',
+            telegram_bot_token TEXT DEFAULT '',
+            telegram_chat_id TEXT DEFAULT '',
+            ai_provider TEXT DEFAULT 'builtin',
+            ai_model TEXT DEFAULT 'gemini-2.0-flash',
+            ai_api_key TEXT DEFAULT '',
+            ai_base_url TEXT DEFAULT '',
+            poll_interval_sec INTEGER DEFAULT 30,
+            auto_triage_enabled INTEGER DEFAULT 1,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Automation Rules
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS noc_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            metric TEXT NOT NULL,
+            threshold TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            require_approval INTEGER NOT NULL DEFAULT 1,
+            cooldown_minutes INTEGER NOT NULL DEFAULT 10,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_triggered_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Correlated Incidents
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS noc_incidents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            root_device_id INTEGER,
+            device_name TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'warning',
+            category TEXT NOT NULL DEFAULT 'router_down',
+            summary TEXT NOT NULL,
+            ai_diagnosis TEXT DEFAULT '',
+            affected_count INTEGER DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TIMESTAMP
+        )
+    """)
+
+    # AI Action Approvals (Human-in-the-Loop)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS ai_action_approvals (
+            id TEXT PRIMARY KEY,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            incident_id INTEGER,
+            tool_name TEXT NOT NULL,
+            tool_args_json TEXT NOT NULL,
+            requested_reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            decided_by TEXT DEFAULT '',
+            execution_result TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            executed_at TIMESTAMP
+        )
+    """)
+
+    # AI & Automation Audit Logs
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS ai_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            actor TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            prompt_or_event TEXT NOT NULL,
+            tools_called_json TEXT DEFAULT '[]',
+            response_summary TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # ChatOps Messages
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tools_called_json TEXT DEFAULT '[]',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    conn.commit()
+
+    # Seed default settings for workspace 1
+    cur.execute("SELECT workspace_id FROM settings WHERE workspace_id = 1")
+    if not cur.fetchone():
+        cur.execute("""
+            INSERT INTO settings (
+                workspace_id, nms_url, dashboard_url, ai_provider, ai_model, poll_interval_sec, auto_triage_enabled
+            ) VALUES (1, 'http://host.docker.internal:8082/api', 'http://host.docker.internal:8080/api', 'builtin', 'gemini-2.0-flash', 30, 1)
+        """)
+
+    # Seed default NOC rules
+    cur.execute("SELECT count(*) as cnt FROM noc_rules WHERE workspace_id = 1")
+    if cur.fetchone()["cnt"] == 0:
+        seed_rules = [
+            ("Router Down → AI Triage & Telegram", "router_status", "== offline", "ai_triage_notify", 0, 5, 1),
+            ("CPU Router Tinggi (> 85%)", "cpu_usage", "> 85", "notify_and_diagnose", 0, 15, 1),
+            ("OLT PON Mass LOS (> 3 ONU)", "olt_pon_los", "> 3", "ai_triage_notify", 0, 10, 1),
+            ("PPPoE Stuck → Usulkan Kick Session", "pppoe_stuck", "> 0", "kick_pppoe_session", 1, 10, 1),
+        ]
+        for r in seed_rules:
+            cur.execute("""
+                INSERT INTO noc_rules (workspace_id, name, metric, threshold, action_type, require_approval, cooldown_minutes, is_active)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            """, r)
+
+    # Seed sample incident & approval so dashboard looks informative on first boot
+    cur.execute("SELECT count(*) as cnt FROM noc_incidents WHERE workspace_id = 1")
+    if cur.fetchone()["cnt"] == 0:
+        now = datetime.now()
+        cur.execute("""
+            INSERT INTO noc_incidents (workspace_id, root_device_id, device_name, severity, category, summary, ai_diagnosis, affected_count, status, created_at)
+            VALUES (1, 4, 'Edge Gateway B4', 'warning', 'high_latency', 'Packet loss terdeteksi 12% ke gateway upstream', '🤖 AI NOC: Core Router (Backbone CCR) normal. Gangguan terisolasi di interface ether1 Edge Gateway B4. Disarankan test koneksi & cek kabel uplink.', 1, 'open', ?)
+        """, ((now - timedelta(minutes=18)).strftime("%Y-%m-%d %H:%M:%S"),))
+        inc_id = cur.lastrowid
+
+        cur.execute("""
+            INSERT INTO ai_action_approvals (id, workspace_id, incident_id, tool_name, tool_args_json, requested_reason, status, created_at)
+            VALUES ('apr-demo-001', 1, ?, 'test_device_connection', ?, 'Memverifikasi ulang port API/SSH dan menyegarkan resource Edge Gateway B4 setelah packet loss terdeteksi.', 'pending', ?)
+        """, (inc_id, json.dumps({"device_id": 4, "device_name": "Edge Gateway B4"}), (now - timedelta(minutes=17)).strftime("%Y-%m-%d %H:%M:%S")))
+
+        cur.execute("""
+            INSERT INTO ai_audit_logs (workspace_id, actor, event_type, prompt_or_event, tools_called_json, response_summary)
+            VALUES (1, 'ai_noc', 'auto_triage', 'High latency pada Edge Gateway B4', ?, 'Diagnosis selesai: Core normal, gangguan di link Edge Gateway B4. Mengusulkan test_device_connection (menunggu approval).')
+        """, (json.dumps(["get_fleet_health", "get_topology_impact"]),))
+
+    conn.commit()
+    conn.close()
+
+
+def get_settings(workspace_id: int = 1) -> dict:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM settings WHERE workspace_id = ?", (workspace_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def update_settings(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    allowed = [
+        "nms_url", "dashboard_url", "dashboard_token", "telegram_bot_token",
+        "telegram_chat_id", "ai_provider", "ai_model", "ai_api_key", "ai_base_url",
+        "poll_interval_sec", "auto_triage_enabled",
+    ]
+    updates = {k: v for k, v in data.items() if k in allowed and v is not None}
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+        vals = list(updates.values()) + [workspace_id]
+        conn.execute(f"UPDATE settings SET {set_clause}, updated_at = CURRENT_TIMESTAMP WHERE workspace_id = ?", vals)
+        conn.commit()
+    conn.close()
+    return get_settings(workspace_id)
+
+
+def list_rules(workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM noc_rules WHERE workspace_id = ? ORDER BY id ASC", (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def add_rule(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO noc_rules (workspace_id, name, metric, threshold, action_type, require_approval, cooldown_minutes, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        workspace_id,
+        data["name"],
+        data["metric"],
+        data["threshold"],
+        data["action_type"],
+        1 if data.get("require_approval", True) else 0,
+        int(data.get("cooldown_minutes", 10)),
+        1 if data.get("is_active", True) else 0,
+    ))
+    rid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM noc_rules WHERE id = ?", (rid,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def toggle_rule(rule_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM noc_rules WHERE id = ? AND workspace_id = ?", (rule_id, workspace_id)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    new_val = 0 if row["is_active"] else 1
+    conn.execute("UPDATE noc_rules SET is_active = ? WHERE id = ?", (new_val, rule_id))
+    conn.commit()
+    updated = conn.execute("SELECT * FROM noc_rules WHERE id = ?", (rule_id,)).fetchone()
+    conn.close()
+    return dict(updated)
+
+
+def delete_rule(rule_id: int, workspace_id: int = 1) -> bool:
+    conn = get_db()
+    cur = conn.execute("DELETE FROM noc_rules WHERE id = ? AND workspace_id = ?", (rule_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def list_incidents(status: str = None, limit: int = 50, workspace_id: int = 1) -> list:
+    conn = get_db()
+    q = "SELECT * FROM noc_incidents WHERE workspace_id = ?"
+    params = [workspace_id]
+    if status and status != "all":
+        q += " AND status = ?"
+        params.append(status)
+    q += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(q, params).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def create_incident(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO noc_incidents (workspace_id, root_device_id, device_name, severity, category, summary, ai_diagnosis, affected_count, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        workspace_id,
+        data.get("root_device_id"),
+        data["device_name"],
+        data.get("severity", "warning"),
+        data.get("category", "router_down"),
+        data["summary"],
+        data.get("ai_diagnosis", ""),
+        int(data.get("affected_count", 1)),
+        data.get("status", "open"),
+    ))
+    iid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM noc_incidents WHERE id = ?", (iid,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def update_incident_status(incident_id: int, status: str, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    resolved_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if status == "resolved" else None
+    conn.execute(
+        "UPDATE noc_incidents SET status = ?, resolved_at = COALESCE(?, resolved_at) WHERE id = ? AND workspace_id = ?",
+        (status, resolved_at, incident_id, workspace_id),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM noc_incidents WHERE id = ? AND workspace_id = ?", (incident_id, workspace_id)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def list_approvals(status: str = None, limit: int = 50, workspace_id: int = 1) -> list:
+    conn = get_db()
+    q = "SELECT * FROM ai_action_approvals WHERE workspace_id = ?"
+    params = [workspace_id]
+    if status and status != "all":
+        q += " AND status = ?"
+        params.append(status)
+    q += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(q, params).fetchall()
+    conn.close()
+    result = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tool_args"] = json.loads(d.get("tool_args_json") or "{}")
+        except Exception:
+            d["tool_args"] = {}
+        result.append(d)
+    return result
+
+
+def create_approval(approval_id: str, incident_id: int | None, tool_name: str, tool_args: dict, reason: str, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    conn.execute("""
+        INSERT INTO ai_action_approvals (id, workspace_id, incident_id, tool_name, tool_args_json, requested_reason, status)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending')
+    """, (approval_id, workspace_id, incident_id, tool_name, json.dumps(tool_args), reason))
+    conn.commit()
+    row = conn.execute("SELECT * FROM ai_action_approvals WHERE id = ?", (approval_id,)).fetchone()
+    conn.close()
+    d = dict(row)
+    d["tool_args"] = tool_args
+    return d
+
+
+def decide_approval(approval_id: str, status: str, decided_by: str, execution_result: str = "", workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    executed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if status == "approved" else None
+    conn.execute("""
+        UPDATE ai_action_approvals
+        SET status = ?, decided_by = ?, execution_result = ?, executed_at = COALESCE(?, executed_at)
+        WHERE id = ? AND workspace_id = ?
+    """, (status, decided_by, execution_result, executed_at, approval_id, workspace_id))
+    conn.commit()
+    row = conn.execute("SELECT * FROM ai_action_approvals WHERE id = ?", (approval_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["tool_args"] = json.loads(d.get("tool_args_json") or "{}")
+    except Exception:
+        d["tool_args"] = {}
+    return d
+
+
+def log_audit(actor: str, event_type: str, prompt_or_event: str, tools_called: list, response_summary: str, workspace_id: int = 1):
+    conn = get_db()
+    conn.execute("""
+        INSERT INTO ai_audit_logs (workspace_id, actor, event_type, prompt_or_event, tools_called_json, response_summary)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (workspace_id, actor, event_type, prompt_or_event, json.dumps(tools_called), response_summary))
+    conn.commit()
+    conn.close()
+
+
+def list_audit_logs(limit: int = 50, workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM ai_audit_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT ?",
+        (workspace_id, limit),
+    ).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tools_called"] = json.loads(d.get("tools_called_json") or "[]")
+        except Exception:
+            d["tools_called"] = []
+        out.append(d)
+    return out
+
+
+def add_chat_message(role: str, content: str, tools_called: list = None, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO chat_messages (workspace_id, role, content, tools_called_json)
+        VALUES (?, ?, ?, ?)
+    """, (workspace_id, role, content, json.dumps(tools_called or [])))
+    mid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM chat_messages WHERE id = ?", (mid,)).fetchone()
+    conn.close()
+    d = dict(row)
+    d["tools_called"] = tools_called or []
+    return d
+
+
+def list_chat_messages(limit: int = 40, workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM chat_messages WHERE workspace_id = ? ORDER BY id ASC LIMIT ?",
+        (workspace_id, limit),
+    ).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tools_called"] = json.loads(d.get("tools_called_json") or "[]")
+        except Exception:
+            d["tools_called"] = []
+        out.append(d)
+    return out
