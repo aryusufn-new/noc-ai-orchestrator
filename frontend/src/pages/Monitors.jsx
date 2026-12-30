@@ -1,14 +1,23 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Wifi, RefreshCw, Trash2 } from 'lucide-react';
-import { getMonitors, createMonitor, testMonitor, deleteMonitor } from '../api';
+import React, { useState, useEffect, useRef } from 'react';
+import { Plus, Wifi, RefreshCw, Trash2, Activity, Play, Square } from 'lucide-react';
+import { getMonitors, createMonitor, testMonitor, deleteMonitor, getDevices, runMtr } from '../api';
 
 export default function Monitors() {
   const [monitors, setMonitors] = useState([]);
+  const [devices, setDevices] = useState([]);
   const [name, setName] = useState('');
   const [category, setCategory] = useState('upstream');
   const [host, setHost] = useState('');
   const [port, setPort] = useState(0);
   const [testingId, setTestingId] = useState(null);
+
+  // Live MTR state
+  const [mtrTarget, setMtrTarget] = useState('8.8.8.8');
+  const [mtrSourceId, setMtrSourceId] = useState('');
+  const [mtrData, setMtrData] = useState(null);
+  const [mtrLoading, setMtrLoading] = useState(false);
+  const [mtrLive, setMtrLive] = useState(false);
+  const mtrTimerRef = useRef(null);
 
   const loadMonitors = async () => {
     const res = await getMonitors();
@@ -17,7 +26,39 @@ export default function Monitors() {
 
   useEffect(() => {
     loadMonitors();
+    getDevices().then((r) => setDevices(r.data?.devices || [])).catch(() => {});
+    return () => {
+      if (mtrTimerRef.current) clearInterval(mtrTimerRef.current);
+    };
   }, []);
+
+  const executeMtr = async () => {
+    if (!mtrTarget.trim()) return;
+    setMtrLoading(true);
+    try {
+      const res = await runMtr({
+        target: mtrTarget.trim(),
+        device_id: mtrSourceId ? Number(mtrSourceId) : null,
+        count: 3,
+      });
+      setMtrData(res.data);
+    } finally {
+      setMtrLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mtrLive) {
+      executeMtr();
+      mtrTimerRef.current = setInterval(executeMtr, 4000);
+    } else if (mtrTimerRef.current) {
+      clearInterval(mtrTimerRef.current);
+      mtrTimerRef.current = null;
+    }
+    return () => {
+      if (mtrTimerRef.current) clearInterval(mtrTimerRef.current);
+    };
+  }, [mtrLive, mtrTarget, mtrSourceId]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -182,6 +223,97 @@ export default function Monitors() {
           </table>
         </div>
       </div>
+
+      {/* Live MTR / Traceroute Real-Time */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Activity className="w-5 h-5 text-indigo-400" />
+            <div>
+              <h2 className="text-base font-bold text-white">MTR / Traceroute Real-time</h2>
+              <p className="text-[11px] text-slate-400">Lacak packet loss & latency per-hop dari Server NOC atau langsung dari Router MikroTik</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              value={mtrSourceId}
+              onChange={(e) => setMtrSourceId(e.target.value)}
+            >
+              <option value="">Sumber: Server NOC (MTR)</option>
+              {devices.map((d) => (
+                <option key={d.id} value={d.id}>Router: {d.name}</option>
+              ))}
+            </select>
+            <input
+              type="text"
+              placeholder="Target IP/Domain (mis. 8.8.8.8)"
+              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono w-48"
+              value={mtrTarget}
+              onChange={(e) => setMtrTarget(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={executeMtr}
+              disabled={mtrLoading}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+            >
+              {mtrLoading ? 'Tracing...' : 'Trace 1x'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMtrLive((v) => !v)}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+                mtrLive ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+              }`}
+            >
+              {mtrLive ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{mtrLive ? 'Stop Live' : 'Live MTR (4s)'}</span>
+            </button>
+          </div>
+        </div>
+
+        {mtrData && !mtrData.ok && (
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
+            {mtrData.error}
+          </div>
+        )}
+
+        {mtrData?.hops?.length > 0 && (
+          <div className="overflow-x-auto rounded-2xl border border-slate-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-950 text-slate-400">
+                <tr>
+                  <th className="py-2.5 px-4">Hop</th>
+                  <th className="py-2.5 px-4">IP Address</th>
+                  <th className="py-2.5 px-4">Loss %</th>
+                  <th className="py-2.5 px-4">Last</th>
+                  <th className="py-2.5 px-4">Avg</th>
+                  <th className="py-2.5 px-4">Best</th>
+                  <th className="py-2.5 px-4">Worst</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800 font-mono">
+                {mtrData.hops.map((h) => (
+                  <tr key={h.hop} className="hover:bg-slate-800/40">
+                    <td className="py-2.5 px-4 text-slate-400">{h.hop}</td>
+                    <td className="py-2.5 px-4 text-white font-semibold">{h.address}</td>
+                    <td className={`py-2.5 px-4 font-bold ${h.loss > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {h.loss}%
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-300">{h.last}</td>
+                    <td className="py-2.5 px-4 text-indigo-300">{h.avg}</td>
+                    <td className="py-2.5 px-4 text-slate-400">{h.best}</td>
+                    <td className="py-2.5 px-4 text-slate-400">{h.worst}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
+

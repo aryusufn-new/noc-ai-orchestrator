@@ -169,13 +169,15 @@ export default function CommandCenter() {
 
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
           <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
-            <span>Status Poller</span>
+            <span>MTTR (Rata-rata Perbaikan)</span>
             <Clock className="w-4 h-4 text-sky-400" />
           </div>
-          <p className="text-2xl font-black text-emerald-400 mt-2 uppercase text-lg">
-            {data?.poller?.last_status || 'IDLE'}
+          <p className="text-2xl font-black text-sky-400 mt-2">
+            {data?.mttr_minutes !== null && data?.mttr_minutes !== undefined ? `${data.mttr_minutes} mnt` : '-'}
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">Berjalan otomatis 24/7</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {data?.resolved_incidents_count ?? 0} insiden selesai • Poller {data?.poller?.last_status || 'idle'}
+          </p>
         </div>
       </div>
 

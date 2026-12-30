@@ -341,3 +341,79 @@ def probe_universal_target(host: str, port: int = 0) -> Dict[str, Any]:
     except Exception:
         return {"online": False, "latency_ms": None, "packet_loss": 100}
 
+
+def run_mtr_probe(
+    target: str,
+    count: int = 3,
+    router: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Run MTR / Traceroute either from a MikroTik router (/tool/traceroute) or local NOC server."""
+    tgt = (target or "").strip()
+    if not tgt:
+        return {"ok": False, "error": "Target IP/Domain wajib diisi", "hops": []}
+
+    # 1. Run directly from MikroTik Router via RouterOS API
+    if router:
+        pool, err = _connect_pool(
+            router["host"], router.get("api_port", 8728), router.get("username", "admin"), router.get("password", "")
+        )
+        if not pool:
+            return {"ok": False, "error": err or "Gagal konek ke RouterOS API", "hops": []}
+        try:
+            api = pool.get_api()
+            raw_hops = api.get_resource("/tool").call(
+                "traceroute",
+                {"address": tgt, "count": str(max(1, min(5, int(count)))), "use-dns": "no"},
+            )
+            hops = []
+            for idx, h in enumerate(raw_hops, start=1):
+                hops.append({
+                    "hop": idx,
+                    "address": h.get("address") or "*",
+                    "loss": float(str(h.get("loss") or "0").replace("%", "")) if h.get("loss") is not None else 0.0,
+                    "sent": int(h.get("sent") or count),
+                    "last": h.get("last") or "-",
+                    "avg": h.get("avg") or "-",
+                    "best": h.get("best") or "-",
+                    "worst": h.get("worst") or "-",
+                })
+            return {"ok": True, "source": f"Router: {router['name']}", "target": tgt, "hops": hops}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "hops": []}
+        finally:
+            try:
+                pool.disconnect()
+            except Exception:
+                pass
+
+    # 2. Run from local NOC server using mtr -r -n
+    try:
+        c = str(max(1, min(10, int(count))))
+        proc = subprocess.run(
+            ["mtr", "-r", "-n", "-c", c, tgt],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        hops = []
+        for line in (proc.stdout or "").splitlines():
+            m = re.match(r"^\s*(\d+)\.\|\-\-\s+(\S+)\s+([\d.]+)%\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", line)
+            if m:
+                hops.append({
+                    "hop": int(m.group(1)),
+                    "address": m.group(2),
+                    "loss": float(m.group(3)),
+                    "sent": int(m.group(4)),
+                    "last": f"{m.group(5)}ms",
+                    "avg": f"{m.group(6)}ms",
+                    "best": f"{m.group(7)}ms",
+                    "worst": f"{m.group(8)}ms",
+                })
+        if hops:
+            return {"ok": True, "source": "Server NOC (MTR)", "target": tgt, "hops": hops}
+        return {"ok": False, "error": (proc.stderr or "MTR tidak menghasilkan hop").strip(), "hops": []}
+    except FileNotFoundError:
+        return {"ok": False, "error": "Binary mtr belum terinstall di server", "hops": []}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc).strip() or type(exc).__name__, "hops": []}
+

@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Optional
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -163,6 +164,12 @@ class MonitorCreate(BaseModel):
     port: int = 0  # 0 = ICMP Ping, >0 = TCP Port
 
 
+class MtrRequest(BaseModel):
+    target: str
+    device_id: Optional[int] = None
+    count: int = 3
+
+
 # ── Public Endpoints ──
 @app.get("/api/health")
 def health_check():
@@ -245,8 +252,20 @@ async def get_overview():
     online_olts = sum(1 for o in olts if (o.get("status") or "").lower() == "online")
     total_onus = sum(int(o.get("total_onus") or 0) for o in olts)
     online_onus = sum(int(o.get("online_onus") or 0) for o in olts)
-    incidents = db.list_incidents("all", 20, 1)
+    incidents = db.list_incidents("all", 100, 1)
     open_incidents = [i for i in incidents if i.get("status") == "open"]
+    resolved_durations = []
+    for i in incidents:
+        if i.get("status") == "resolved" and i.get("created_at") and i.get("resolved_at"):
+            try:
+                t1 = datetime.strptime(i["created_at"], "%Y-%m-%d %H:%M:%S")
+                t2 = datetime.strptime(i["resolved_at"], "%Y-%m-%d %H:%M:%S")
+                diff_min = max(0.0, (t2 - t1).total_seconds() / 60.0)
+                resolved_durations.append(diff_min)
+            except Exception:
+                pass
+    mttr_minutes = round(sum(resolved_durations) / len(resolved_durations), 1) if resolved_durations else None
+
     approvals = db.list_approvals("pending", 20, 1)
     audit_logs = db.list_audit_logs(10, 1)
 
@@ -260,6 +279,8 @@ async def get_overview():
         "total_onus": total_onus,
         "online_onus": online_onus,
         "open_incidents_count": len(open_incidents),
+        "resolved_incidents_count": len(resolved_durations),
+        "mttr_minutes": mttr_minutes,
         "pending_approvals_count": len(approvals),
         "poller": poller.poller_state,
         "recent_incidents": incidents[:8],
@@ -686,6 +707,16 @@ def delete_monitor_endpoint(monitor_id: int):
     if not db.delete_monitor(monitor_id, 1):
         raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
     return {"message": "Monitor berhasil dihapus"}
+
+
+@protected.post("/tools/mtr")
+async def run_mtr_endpoint(body: MtrRequest):
+    router = None
+    if body.device_id:
+        router = db.get_device(body.device_id, 1)
+        if not router:
+            raise HTTPException(status_code=404, detail="Router sumber tidak ditemukan")
+    return await asyncio.to_thread(mk.run_mtr_probe, body.target, body.count, router)
 
 
 @protected.get("/settings")

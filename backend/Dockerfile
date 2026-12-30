@@ -4,6 +4,8 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
+    mtr-tiny \
+    traceroute \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
