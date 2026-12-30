@@ -3,6 +3,122 @@ import { useOutletContext } from 'react-router-dom';
 import { Bot, Send, Wrench, Loader2 } from 'lucide-react';
 import { getChatHistory, sendChatMessage } from '../api';
 
+function renderInlineMarkdown(text) {
+  const tokens = [];
+  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  let lastIndex = 0;
+  let match;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const seg = match[0];
+    if (seg.startsWith('**') && seg.endsWith('**')) {
+      tokens.push(<strong key={key++} className="font-bold text-white">{renderInlineMarkdown(seg.slice(2, -2))}</strong>);
+    } else if (seg.startsWith('*') && seg.endsWith('*')) {
+      tokens.push(<em key={key++} className="italic text-slate-100">{renderInlineMarkdown(seg.slice(1, -1))}</em>);
+    } else if (seg.startsWith('`') && seg.endsWith('`')) {
+      tokens.push(
+        <code key={key++} className="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 font-mono text-[11px]">
+          {seg.slice(1, -1)}
+        </code>
+      );
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+  return tokens;
+}
+
+function MarkdownMessage({ content }) {
+  if (!content) return null;
+  const lines = String(content).split('\n');
+  const blocks = [];
+  let listItems = [];
+  let listType = null;
+  let codeLines = null;
+
+  const flushList = (idx) => {
+    if (!listItems.length) return;
+    if (listType === 'ol') {
+      blocks.push(
+        <ol key={`ol-${idx}`} className="list-decimal pl-5 space-y-1">
+          {listItems.map((it, i) => <li key={i}>{renderInlineMarkdown(it)}</li>)}
+        </ol>
+      );
+    } else {
+      blocks.push(
+        <ul key={`ul-${idx}`} className="list-disc pl-5 space-y-1">
+          {listItems.map((it, i) => <li key={i}>{renderInlineMarkdown(it)}</li>)}
+        </ul>
+      );
+    }
+    listItems = [];
+    listType = null;
+  };
+
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      flushList(idx);
+      if (codeLines === null) {
+        codeLines = [];
+      } else {
+        blocks.push(
+          <pre key={`pre-${idx}`} className="bg-slate-900 border border-slate-800 rounded-xl p-3 overflow-x-auto font-mono text-[11px] text-emerald-300">
+            {codeLines.join('\n')}
+          </pre>
+        );
+        codeLines = null;
+      }
+      return;
+    }
+    if (codeLines !== null) {
+      codeLines.push(line);
+      return;
+    }
+    const ulMatch = trimmed.match(/^[-*]\s+(.+)$/);
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (ulMatch) {
+      if (listType && listType !== 'ul') flushList(idx);
+      listType = 'ul';
+      listItems.push(ulMatch[1]);
+      return;
+    }
+    if (olMatch) {
+      if (listType && listType !== 'ol') flushList(idx);
+      listType = 'ol';
+      listItems.push(olMatch[1]);
+      return;
+    }
+    flushList(idx);
+    if (!trimmed) {
+      blocks.push(<div key={`sp-${idx}`} className="h-1" />);
+    } else if (/^#{1,3}\s+/.test(trimmed)) {
+      blocks.push(
+        <div key={`h-${idx}`} className="font-bold text-white text-sm pt-1">
+          {renderInlineMarkdown(trimmed.replace(/^#{1,3}\s+/, ''))}
+        </div>
+      );
+    } else {
+      blocks.push(<p key={`p-${idx}`}>{renderInlineMarkdown(line)}</p>);
+    }
+  });
+  flushList(lines.length);
+  if (codeLines !== null) {
+    blocks.push(
+      <pre key="pre-end" className="bg-slate-900 border border-slate-800 rounded-xl p-3 overflow-x-auto font-mono text-[11px] text-emerald-300">
+        {codeLines.join('\n')}
+      </pre>
+    );
+  }
+  return <div className="space-y-1.5">{blocks}</div>;
+}
+
 export default function AiChat() {
   const { refreshBadge } = useOutletContext() || {};
   const [messages, setMessages] = useState([]);
@@ -62,7 +178,11 @@ export default function AiChat() {
                   ? 'bg-indigo-600 text-white'
                   : 'bg-slate-950 border border-slate-800 text-slate-200'
               }`}>
-                <div className="whitespace-pre-wrap">{m.content}</div>
+                {m.role === 'user' ? (
+                  <div className="whitespace-pre-wrap">{m.content}</div>
+                ) : (
+                  <MarkdownMessage content={m.content} />
+                )}
                 {m.tools_called && m.tools_called.length > 0 && (
                   <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center gap-1.5 text-[10px] text-indigo-300">
                     <Wrench className="w-3 h-3" />
