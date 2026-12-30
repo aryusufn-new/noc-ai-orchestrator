@@ -24,6 +24,7 @@ async def lifespan(app: FastAPI):
     interval = max(10, int(settings.get("poll_interval_sec") or 30))
     scheduler.add_job(poller.run_poll_cycle, "interval", seconds=interval, id="noc_poller", replace_existing=True)
     scheduler.add_job(poller.poll_telegram_callbacks, "interval", seconds=5, id="tg_poller", replace_existing=True)
+    scheduler.add_job(poller.run_backup_cycle, "cron", hour=2, minute=0, id="nightly_backup", replace_existing=True)
     scheduler.start()
     yield
     scheduler.shutdown(wait=False)
@@ -600,6 +601,33 @@ async def post_chat_message(body: ChatInput):
 @protected.get("/audit-logs")
 def get_audit_logs_endpoint(limit: int = 50):
     return {"logs": db.list_audit_logs(limit, 1)}
+
+
+# ── Config Backup & Drift Detection ──
+@protected.get("/backups")
+def list_backups_endpoint(limit: int = 50):
+    return {"backups": db.list_backups(limit, 1)}
+
+
+@protected.get("/backups/{backup_id}")
+def get_backup_detail_endpoint(backup_id: int):
+    b = db.get_backup(backup_id, 1)
+    if not b:
+        raise HTTPException(status_code=404, detail="Backup tidak ditemukan")
+    return b
+
+
+@protected.post("/backups/run-now")
+async def run_backup_now_endpoint():
+    return await poller.run_backup_cycle(1)
+
+
+@protected.post("/backups/device/{device_id}")
+async def backup_device_endpoint(device_id: int):
+    dev = db.get_device(device_id, 1)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Router tidak ditemukan")
+    return await poller.backup_single_device(dev, 1)
 
 
 @protected.get("/settings")

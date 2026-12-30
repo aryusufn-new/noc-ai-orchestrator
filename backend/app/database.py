@@ -199,6 +199,21 @@ def init_db():
         )
     """)
 
+    # Config Backups & Drift Detection
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS config_backups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            device_id INTEGER NOT NULL,
+            device_name TEXT NOT NULL,
+            config_text TEXT NOT NULL,
+            config_hash TEXT NOT NULL,
+            drift_detected INTEGER NOT NULL DEFAULT 0,
+            diff_summary TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
     # Seed default admin user if empty
@@ -746,3 +761,48 @@ def delete_user(user_id: int, workspace_id: int = 1) -> bool:
     conn.commit()
     conn.close()
     return cur.rowcount > 0
+
+
+# ── Config Backup & Drift Helpers ──
+def get_latest_backup_for_device(device_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute(
+        "SELECT * FROM config_backups WHERE device_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 1",
+        (device_id, workspace_id),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def add_backup(device_id: int, device_name: str, config_text: str, config_hash: str, drift_detected: bool, diff_summary: str, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO config_backups (workspace_id, device_id, device_name, config_text, config_hash, drift_detected, diff_summary)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (workspace_id, device_id, device_name, config_text, config_hash, 1 if drift_detected else 0, diff_summary))
+    bid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM config_backups WHERE id = ?", (bid,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def list_backups(limit: int = 50, workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, workspace_id, device_id, device_name, config_hash, drift_detected, diff_summary, created_at FROM config_backups WHERE workspace_id = ? ORDER BY id DESC LIMIT ?",
+        (workspace_id, limit),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_backup(backup_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute(
+        "SELECT * FROM config_backups WHERE id = ? AND workspace_id = ?",
+        (backup_id, workspace_id),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None

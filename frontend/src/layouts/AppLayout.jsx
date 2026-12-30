@@ -10,6 +10,7 @@ import {
   Settings,
   Radio,
   LogOut,
+  HardDriveDownload,
 } from 'lucide-react';
 import { getOverview } from '../api';
 
@@ -59,6 +60,7 @@ export default function AppLayout() {
     { name: 'Karyawan AI Chat', path: '/chat', icon: MessageSquareCode },
     { name: 'Approval & Audit', path: '/approvals', icon: ShieldCheck, badge: pendingCount > 0 ? pendingCount : null, badgeAmber: true },
     { name: 'Rule Engine', path: '/rules', icon: Workflow },
+    { name: 'Backup & Drift', path: '/backups', icon: HardDriveDownload },
     ...(currentUser.role === 'admin' ? [{ name: 'Settings & Bot', path: '/settings', icon: Settings }] : []),
   ];
 

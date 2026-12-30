@@ -7,6 +7,11 @@ try:
 except ImportError:
     routeros_api = None
 
+try:
+    import paramiko
+except ImportError:
+    paramiko = None
+
 
 def test_tcp_port(host: str, port: int, timeout: float = 1.5) -> bool:
     try:
@@ -259,4 +264,43 @@ def kick_pppoe_on_router(
             pool.disconnect()
         except Exception:
             pass
+
+
+def export_router_config(
+    host: str,
+    ssh_port: int = 22,
+    username: str = "admin",
+    password: str = "",
+    timeout: float = 15.0,
+) -> tuple[Optional[str], Optional[str]]:
+    """Export RouterOS configuration via SSH /export."""
+    if not paramiko:
+        return None, "paramiko tidak tersedia"
+    client = None
+    try:
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            hostname=host,
+            port=int(ssh_port or 22),
+            username=username or "admin",
+            password=password or "",
+            timeout=timeout,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        _, stdout, stderr = client.exec_command("/export terse", timeout=timeout)
+        out = stdout.read().decode("utf-8", errors="ignore").strip()
+        err = stderr.read().decode("utf-8", errors="ignore").strip()
+        if not out and err:
+            return None, err
+        return out, None
+    except Exception as exc:
+        return None, str(exc).strip() or type(exc).__name__
+    finally:
+        if client:
+            try:
+                client.close()
+            except Exception:
+                pass
 

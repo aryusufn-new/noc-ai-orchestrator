@@ -72,6 +72,11 @@ export const sendChatMessage = (message) => api.post('/chat', { message });
 
 export const getAuditLogs = () => api.get('/audit-logs');
 
+export const getBackups = () => api.get('/backups');
+export const getBackupDetail = (id) => api.get(`/backups/${id}`);
+export const runBackupNow = () => api.post('/backups/run-now');
+export const backupDevice = (deviceId) => api.post(`/backups/device/${deviceId}`);
+
 export const getSettings = () => api.get('/settings');
 export const updateSettings = (data) => api.put('/settings', data);
 export const testTelegram = () => api.post('/settings/test-telegram');

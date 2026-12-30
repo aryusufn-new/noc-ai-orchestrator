@@ -1,4 +1,6 @@
 import asyncio
+import difflib
+import hashlib
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any
@@ -282,3 +284,74 @@ async def poll_telegram_callbacks(workspace_id: int = 1):
                         await conn.send_telegram_message(token, chat_id, resp["message"]["content"])
     except Exception:
         pass
+
+
+def _normalize_export_for_hash(cfg: str) -> str:
+    """Strip volatile RouterOS timestamp comments like '# 2026-12-30 02:00:00 by RouterOS ...'."""
+    lines = []
+    for line in cfg.splitlines():
+        if line.startswith("#") and "by RouterOS" in line:
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+async def backup_single_device(dev: dict, workspace_id: int = 1) -> Dict[str, Any]:
+    cfg, err = await asyncio.to_thread(
+        mk.export_router_config, dev["host"], dev["ssh_port"], dev["username"], dev["password"]
+    )
+    if not cfg:
+        return {"device_id": dev["id"], "device_name": dev["name"], "ok": False, "error": err}
+
+    norm_new = _normalize_export_for_hash(cfg)
+    new_hash = hashlib.sha256(norm_new.encode("utf-8")).hexdigest()
+    prev = db.get_latest_backup_for_device(dev["id"], workspace_id)
+
+    drift = False
+    diff_summary = ""
+    if prev and prev.get("config_hash") != new_hash:
+        drift = True
+        norm_old = _normalize_export_for_hash(prev.get("config_text", ""))
+        diff_lines = list(
+            difflib.unified_diff(
+                norm_old.splitlines(),
+                norm_new.splitlines(),
+                fromfile="previous",
+                tofile="current",
+                lineterm="",
+                n=2,
+            )
+        )
+        diff_summary = "\n".join(diff_lines[:60])
+
+    saved = db.add_backup(dev["id"], dev["name"], cfg, new_hash, drift, diff_summary, workspace_id)
+    if drift:
+        db.log_audit("backup_worker", "config_drift", f"Perubahan config di {dev['name']}", ["export_router_config"], diff_summary[:250], workspace_id)
+        db.create_incident({
+            "root_device_id": dev["id"],
+            "device_name": dev["name"],
+            "severity": "warning",
+            "category": "config_drift",
+            "summary": f"Perubahan konfigurasi (Config Drift) terdeteksi pada {dev['name']}",
+            "ai_diagnosis": "🤖 AI NOC: Hash konfigurasi RouterOS berbeda dari backup sebelumnya. Periksa diff di menu Backup & Drift.",
+            "affected_count": 1,
+        }, workspace_id)
+        settings = db.get_settings(workspace_id)
+        if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+            await conn.send_telegram_message(
+                settings["telegram_bot_token"],
+                settings["telegram_chat_id"],
+                f"📝 <b>CONFIG DRIFT TERDETEKSI</b>\n• Router: <b>{dev['name']}</b> ({dev['host']})\n• Terdapat perubahan konfigurasi dibanding backup sebelumnya.\n\n<pre>{diff_summary[:600]}</pre>",
+            )
+    else:
+        db.log_audit("backup_worker", "config_backup", f"Backup {dev['name']}", ["export_router_config"], "Config tersimpan (tidak ada perubahan)", workspace_id)
+
+    return {"device_id": dev["id"], "device_name": dev["name"], "ok": True, "backup_id": saved["id"], "drift": drift}
+
+
+async def run_backup_cycle(workspace_id: int = 1) -> Dict[str, Any]:
+    devices = [d for d in db.list_devices(workspace_id) if (d.get("status") or "").lower() == "online"]
+    if not devices:
+        return {"ok": True, "total": 0, "results": []}
+    results = await asyncio.gather(*[backup_single_device(d, workspace_id) for d in devices])
+    return {"ok": True, "total": len(results), "results": results}

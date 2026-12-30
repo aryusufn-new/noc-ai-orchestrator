@@ -8,6 +8,7 @@ import Olts from './pages/Olts';
 import AiChat from './pages/AiChat';
 import Approvals from './pages/Approvals';
 import Rules from './pages/Rules';
+import Backups from './pages/Backups';
 import Settings from './pages/Settings';
 
 export default function App() {
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="chat" element={<AiChat />} />
           <Route path="approvals" element={<Approvals />} />
           <Route path="rules" element={<Rules />} />
+          <Route path="backups" element={<Backups />} />
           <Route path="settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
