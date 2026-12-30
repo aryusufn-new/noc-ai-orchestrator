@@ -89,19 +89,30 @@ async def gather_noc_context(settings: dict) -> Dict[str, Any]:
 
 
 async def _call_gemini(api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model or 'gemini-3.8-flash'}:generateContent?key={api_key}"
+    primary = model or "gemini-3.8-flash"
+    candidates = [primary]
+    for alt in ("gemini-2.5-flash", "gemini-flash-latest"):
+        if alt not in candidates:
+            candidates.append(alt)
+
     payload = {
         "contents": [
             {"role": "user", "parts": [{"text": f"{system_prompt}\n\nPertanyaan/Event:\n{user_prompt}"}]}
         ],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
     }
+    last_err = "Unknown Gemini error"
     async with httpx.AsyncClient(timeout=60.0) as client:
-        res = await client.post(url, json=payload)
-        data = res.json()
-        if res.status_code == 200:
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        raise RuntimeError(data.get("error", {}).get("message", f"HTTP {res.status_code}"))
+        for m in candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}"
+            res = await client.post(url, json=payload)
+            data = res.json()
+            if res.status_code == 200:
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            last_err = data.get("error", {}).get("message", f"HTTP {res.status_code}")
+            if res.status_code not in (429, 503, 404):
+                break
+    raise RuntimeError(last_err)
 
 
 async def _call_openai_compat(base_url: str, api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
