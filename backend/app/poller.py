@@ -71,9 +71,9 @@ def _probe_and_scan_single_olt(olt: dict, workspace_id: int) -> dict:
         "name": olt["name"],
     })
     db.replace_olt_onus(olt["id"], onus)
-    online_cnt = sum(1 for o in onus if (o.get("status") or "").lower() == "online")
+    online_cnt = sum(1 for o in onus if (o.get("status") or "").lower() in ("online", "normal", "warning", "critical"))
     offline_cnt = len(onus) - online_cnt
-    low_rx_cnt = sum(1 for o in onus if o.get("rx_power") is not None and float(o["rx_power"]) < -27.0)
+    low_rx_cnt = sum(1 for o in onus if o.get("rx_power") is not None and -35.0 < float(o["rx_power"]) < -27.0)
 
     return db.update_olt(olt["id"], {
         "status": "online",
@@ -136,7 +136,7 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
                 onus = db.list_olt_onus(olt["id"])
                 pon_off = {}
                 for o in onus:
-                    if (o.get("status") or "").lower() != "online":
+                    if (o.get("status") or "").lower() in ("los", "offline", "down"):
                         p = o.get("pon_port") or "PON"
                         pon_off[p] = pon_off.get(p, 0) + 1
                 for pon_port, cnt in pon_off.items():

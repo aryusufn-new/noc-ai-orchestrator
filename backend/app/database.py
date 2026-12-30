@@ -639,15 +639,15 @@ def replace_olt_onus(olt_id: int, onus: list):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             olt_id,
-            o.get("sn", ""),
-            o.get("name", ""),
+            o.get("onu_sn") or o.get("sn") or "",
+            o.get("description") or o.get("name") or "",
             str(o.get("pon_port", "")),
             str(o.get("onu_id", "")),
             o.get("status", "unknown"),
             o.get("rx_power"),
             o.get("tx_power"),
-            o.get("distance"),
-            o.get("signal_quality", "unknown"),
+            o.get("distance_km") if o.get("distance_km") is not None else o.get("distance"),
+            o.get("status_label") or o.get("signal_quality") or "unknown",
         ))
     conn.commit()
     conn.close()

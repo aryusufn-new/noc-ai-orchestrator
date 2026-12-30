@@ -1144,6 +1144,21 @@ def scan_olt_onus(olt: dict[str, Any]) -> list[dict[str, Any]]:
                             _store_map_item(rx_map, itm["oid"], NSCRTV_GPON_OPT_RX, rx)
                 except Exception:
                     pass
+                try:
+                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_OPT_TX, max_items=128, timeout=1.0):
+                        val = itm.get("value")
+                        if isinstance(val, (int, float)):
+                            tx = round(val / 100.0 if (abs(val) > 50) else float(val), 2)
+                            _store_map_item(tx_map, itm["oid"], NSCRTV_GPON_OPT_TX, tx)
+                except Exception:
+                    pass
+                try:
+                    for itm in snmp_walk(host, port, community, NSCRTV_GPON_ONU_DIST, max_items=128, timeout=1.0):
+                        val = itm.get("value")
+                        if isinstance(val, (int, float)) and val >= 0:
+                            _store_map_item(dist_map, itm["oid"], NSCRTV_GPON_ONU_DIST, int(val))
+                except Exception:
+                    pass
 
             for it in walk_results:
                 ret_oid = it["oid"]

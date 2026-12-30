@@ -296,7 +296,8 @@ export default function Olts() {
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {filteredOnus.map((o) => {
-                  const isUp = (o.status || '').toLowerCase() === 'online';
+                  const st = (o.status || '').toLowerCase();
+                  const isUp = st === 'online' || st === 'normal' || st === 'warning' || st === 'critical';
                   const rx = o.rx_power;
                   const rxBad = rx !== null && rx !== undefined && Number(rx) < -27;
                   return (
@@ -306,9 +307,13 @@ export default function Olts() {
                       <td className="py-3 px-4 font-mono text-slate-300">{o.sn || '-'}</td>
                       <td className="py-3 px-4">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          isUp ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                          st === 'normal' || st === 'online'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : st === 'warning'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-red-500/20 text-red-300'
                         }`}>
-                          {o.status}
+                          {st === 'normal' ? 'Online' : o.status}
                         </span>
                       </td>
                       <td className={`py-3 px-4 font-mono font-bold ${rxBad ? 'text-red-400' : 'text-emerald-400'}`}>
@@ -317,7 +322,9 @@ export default function Olts() {
                       <td className="py-3 px-4 font-mono text-slate-400">
                         {o.tx_power !== null && o.tx_power !== undefined ? `${o.tx_power} dBm` : '-'}
                       </td>
-                      <td className="py-3 px-4 text-slate-400">{o.distance ? `${o.distance} m` : '-'}</td>
+                      <td className="py-3 px-4 text-slate-400">
+                        {o.distance !== null && o.distance !== undefined ? (Number(o.distance) >= 1000 ? `${(Number(o.distance) / 1000).toFixed(2)} km` : `${o.distance} m`) : '-'}
+                      </td>
                     </tr>
                   );
                 })}
@@ -334,3 +341,4 @@ export default function Olts() {
     </div>
   );
 }
+
