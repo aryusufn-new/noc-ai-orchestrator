@@ -87,6 +87,12 @@ def _probe_and_scan_single_olt(olt: dict, workspace_id: int) -> dict:
     }, workspace_id) or olt
 
 
+def _probe_and_update_single_monitor(mon: dict, workspace_id: int) -> dict:
+    res = mk.probe_universal_target(mon["host"], mon.get("port", 0))
+    new_status = "online" if res["online"] else "offline"
+    return db.update_monitor(mon["id"], new_status, res["latency_ms"], res["packet_loss"], workspace_id) or mon
+
+
 async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
     settings = db.get_settings(workspace_id)
     poller_state["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -94,8 +100,9 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
 
     raw_devices = db.list_devices(workspace_id)
     raw_olts = db.list_olts(workspace_id)
+    raw_monitors = db.list_monitors(workspace_id)
 
-    # Probe all MikroTik routers & OLTs concurrently
+    # Probe all MikroTik routers, OLTs, & Universal Monitors concurrently
     devices = await asyncio.gather(
         *[asyncio.to_thread(_probe_and_update_single_device, d, workspace_id) for d in raw_devices]
     ) if raw_devices else []
@@ -103,6 +110,10 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
     olts = await asyncio.gather(
         *[asyncio.to_thread(_probe_and_scan_single_olt, o, workspace_id) for o in raw_olts]
     ) if raw_olts else []
+
+    monitors = await asyncio.gather(
+        *[asyncio.to_thread(_probe_and_update_single_monitor, m, workspace_id) for m in raw_monitors]
+    ) if raw_monitors else []
 
     rules = [r for r in db.list_rules(workspace_id) if r.get("is_active")]
     open_incidents = db.list_incidents(status="open", limit=50, workspace_id=workspace_id)
@@ -161,6 +172,28 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
                                 settings["telegram_chat_id"],
                                 f"🔴 <b>INDIKASI FIBER PUTUS (MASS LOS)</b>\n• OLT: <b>{label}</b>\n• Terdampak: <b>{cnt} ONU</b>\n• {diag}",
                             )
+
+    for mon in monitors:
+        m_name = mon.get("name", f"Host-{mon['id']}")
+        if (mon.get("status") or "").lower() != "online" and m_name not in open_names:
+            proto = f"TCP/{mon['port']}" if mon.get("port", 0) > 0 else "ICMP Ping"
+            diag = f"🤖 AI NOC: Host {m_name} ({mon['host']}) tidak merespons {proto} (Packet loss {mon.get('packet_loss', 100)}%)."
+            db.create_incident({
+                "device_name": m_name,
+                "severity": "critical",
+                "category": "host_down",
+                "summary": f"{m_name} ({mon['category'].upper()}) Down / Unreachable",
+                "ai_diagnosis": diag,
+                "affected_count": 1,
+            }, workspace_id)
+            incidents_created += 1
+            open_names.add(m_name)
+            if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+                await conn.send_telegram_message(
+                    settings["telegram_bot_token"],
+                    settings["telegram_chat_id"],
+                    f"🚨 <b>HOST DOWN ({mon['category'].upper()})</b>\n• Target: <b>{m_name}</b> ({mon['host']})\n• {diag}",
+                )
 
     for dev in devices:
         dev_id = dev.get("id")

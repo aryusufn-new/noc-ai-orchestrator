@@ -214,6 +214,23 @@ def init_db():
         )
     """)
 
+    # Universal Ping / TCP Uptime Monitors (AP, Switch, Server, Upstream)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS monitors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'upstream',
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'offline',
+            latency_ms REAL,
+            packet_loss INTEGER DEFAULT 0,
+            last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
     # Seed default admin user if empty
@@ -806,3 +823,60 @@ def get_backup(backup_id: int, workspace_id: int = 1) -> dict | None:
     ).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+# ── Universal Monitors Helpers ──
+def list_monitors(workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM monitors WHERE workspace_id = ? ORDER BY id ASC", (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_monitor(monitor_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM monitors WHERE id = ? AND workspace_id = ?", (monitor_id, workspace_id)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def add_monitor(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO monitors (workspace_id, name, category, host, port, status, latency_ms, packet_loss)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        workspace_id,
+        data["name"],
+        data.get("category", "upstream"),
+        data["host"],
+        int(data.get("port") or 0),
+        data.get("status", "offline"),
+        data.get("latency_ms"),
+        int(data.get("packet_loss") or 0),
+    ))
+    mid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return get_monitor(mid, workspace_id)
+
+
+def update_monitor(monitor_id: int, status: str, latency_ms: float | None, packet_loss: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    conn.execute("""
+        UPDATE monitors
+        SET status = ?, latency_ms = ?, packet_loss = ?, last_checked_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND workspace_id = ?
+    """, (status, latency_ms, packet_loss, monitor_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return get_monitor(monitor_id, workspace_id)
+
+
+def delete_monitor(monitor_id: int, workspace_id: int = 1) -> bool:
+    conn = get_db()
+    cur = conn.execute("DELETE FROM monitors WHERE id = ? AND workspace_id = ?", (monitor_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0

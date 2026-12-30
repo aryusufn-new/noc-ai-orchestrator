@@ -11,6 +11,7 @@ import {
   Radio,
   LogOut,
   HardDriveDownload,
+  Wifi,
 } from 'lucide-react';
 import { getOverview } from '../api';
 
@@ -57,6 +58,7 @@ export default function AppLayout() {
     { name: 'Command Center', path: '/', icon: Activity },
     { name: 'Devices', path: '/devices', icon: Server, badge: fleetStats.total > 0 ? fleetStats.total : null },
     { name: 'OLT & ONU', path: '/olts', icon: Radio },
+    { name: 'Ping & Uptime', path: '/monitors', icon: Wifi },
     { name: 'Karyawan AI Chat', path: '/chat', icon: MessageSquareCode },
     { name: 'Approval & Audit', path: '/approvals', icon: ShieldCheck, badge: pendingCount > 0 ? pendingCount : null, badgeAmber: true },
     { name: 'Rule Engine', path: '/rules', icon: Workflow },

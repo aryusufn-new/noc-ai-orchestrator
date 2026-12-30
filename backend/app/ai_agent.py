@@ -89,6 +89,7 @@ async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, 
     high_cpu = [d for d in devices if (d.get("cpu_usage") or d.get("cpu_load") or 0) > 80]
 
     olts = db.list_olts(1)
+    monitors = db.list_monitors(1)
     onu_matches = []
     pppoe_matches = []
     stop_words = {
@@ -144,6 +145,18 @@ async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, 
         ],
         "matched_pppoe": pppoe_matches[:10],
         "matched_onus": onu_matches[:10],
+        "monitors_summary": [
+            {
+                "name": m.get("name"),
+                "category": m.get("category"),
+                "host": m.get("host"),
+                "port": m.get("port"),
+                "status": m.get("status"),
+                "latency_ms": m.get("latency_ms"),
+                "packet_loss": m.get("packet_loss"),
+            }
+            for m in monitors
+        ],
         "open_incidents": incidents,
         "pending_approvals": approvals,
     }

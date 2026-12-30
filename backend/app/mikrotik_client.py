@@ -1,4 +1,6 @@
 import socket
+import subprocess
+import time
 import re
 from typing import Optional, Dict, Any, List
 
@@ -303,4 +305,39 @@ def export_router_config(
                 client.close()
             except Exception:
                 pass
+
+
+def probe_universal_target(host: str, port: int = 0) -> Dict[str, Any]:
+    """Probe any host via TCP port (if port > 0) or ICMP Ping (if port == 0)."""
+    target = (host or "").strip()
+    if not target:
+        return {"online": False, "latency_ms": None, "packet_loss": 100}
+
+    if int(port or 0) > 0:
+        start = time.perf_counter()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(2.5)
+                ok = s.connect_ex((target, int(port))) == 0
+            lat = round((time.perf_counter() - start) * 1000, 1) if ok else None
+            return {"online": ok, "latency_ms": lat, "packet_loss": 0 if ok else 100}
+        except Exception:
+            return {"online": False, "latency_ms": None, "packet_loss": 100}
+
+    # ICMP Ping
+    try:
+        proc = subprocess.run(
+            ["ping", "-c", "3", "-W", "2", target],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        out = proc.stdout or ""
+        loss_m = re.search(r"(\d+(?:\.\d+)?)%\s*packet loss", out)
+        loss = int(float(loss_m.group(1))) if loss_m else (0 if proc.returncode == 0 else 100)
+        lat_m = re.search(r"(?:rtt|round-trip)[^=]*=\s*[\d.]+/([\d.]+)/", out)
+        lat = round(float(lat_m.group(1)), 1) if lat_m else None
+        return {"online": proc.returncode == 0 or loss < 100, "latency_ms": lat, "packet_loss": loss}
+    except Exception:
+        return {"online": False, "latency_ms": None, "packet_loss": 100}
 

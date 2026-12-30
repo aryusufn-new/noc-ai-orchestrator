@@ -156,6 +156,13 @@ class OltTestRequest(BaseModel):
     snmp_community: str = "public"
 
 
+class MonitorCreate(BaseModel):
+    name: str
+    category: str = "upstream"  # ap | switch | server | upstream
+    host: str
+    port: int = 0  # 0 = ICMP Ping, >0 = TCP Port
+
+
 # ── Public Endpoints ──
 @app.get("/api/health")
 def health_check():
@@ -634,6 +641,51 @@ async def backup_device_endpoint(device_id: int):
 @protected.post("/reports/daily/send")
 async def send_daily_report_endpoint():
     return await poller.generate_and_send_daily_report(1, send_tg=True)
+
+
+# ── Universal Ping / TCP Uptime Monitors ──
+@protected.get("/monitors")
+def list_monitors_endpoint():
+    mons = db.list_monitors(1)
+    return {"monitors": mons, "total": len(mons)}
+
+
+@protected.post("/monitors")
+async def create_monitor_endpoint(body: MonitorCreate):
+    res = await asyncio.to_thread(mk.probe_universal_target, body.host.strip(), body.port)
+    mon = db.add_monitor({
+        "name": body.name.strip(),
+        "category": body.category.lower(),
+        "host": body.host.strip(),
+        "port": body.port,
+        "status": "online" if res["online"] else "offline",
+        "latency_ms": res["latency_ms"],
+        "packet_loss": res["packet_loss"],
+    }, 1)
+    return mon
+
+
+@protected.post("/monitors/{monitor_id}/test")
+async def test_monitor_endpoint(monitor_id: int):
+    mon = db.get_monitor(monitor_id, 1)
+    if not mon:
+        raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
+    res = await asyncio.to_thread(mk.probe_universal_target, mon["host"], mon["port"])
+    updated = db.update_monitor(
+        monitor_id,
+        "online" if res["online"] else "offline",
+        res["latency_ms"],
+        res["packet_loss"],
+        1,
+    )
+    return updated
+
+
+@protected.delete("/monitors/{monitor_id}")
+def delete_monitor_endpoint(monitor_id: int):
+    if not db.delete_monitor(monitor_id, 1):
+        raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
+    return {"message": "Monitor berhasil dihapus"}
 
 
 @protected.get("/settings")
