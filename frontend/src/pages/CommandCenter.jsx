@@ -12,13 +12,16 @@ import {
   Search,
   Wifi,
   Radio,
+  FileText,
 } from 'lucide-react';
-import { getOverview, runPollNow, ackIncident, resolveIncident, decideApproval, diagnoseCustomer, proposeKickPppoe } from '../api';
+import { getOverview, runPollNow, ackIncident, resolveIncident, decideApproval, diagnoseCustomer, proposeKickPppoe, sendDailyReport } from '../api';
 
 export default function CommandCenter() {
   const { refreshBadge } = useOutletContext() || {};
   const [data, setData] = useState(null);
   const [polling, setPolling] = useState(false);
+  const [reportSending, setReportSending] = useState(false);
+  const [reportStatus, setReportStatus] = useState(null);
   const [diagQuery, setDiagQuery] = useState('');
   const [diagResult, setDiagResult] = useState(null);
   const [diagLoading, setDiagLoading] = useState(false);
@@ -81,6 +84,19 @@ export default function CommandCenter() {
     loadData();
   };
 
+  const handleSendReport = async () => {
+    setReportSending(true);
+    setReportStatus(null);
+    try {
+      const res = await sendDailyReport();
+      const tgOk = res.data?.telegram?.ok;
+      setReportStatus(tgOk ? 'Laporan shift harian berhasil dikirim ke Telegram!' : 'Laporan dibuat (Telegram belum dikonfigurasi/gagal kirim).');
+      loadData();
+    } finally {
+      setReportSending(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -92,15 +108,31 @@ export default function CommandCenter() {
           </p>
         </div>
 
-        <button
-          onClick={handlePollNow}
-          disabled={polling}
-          className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-indigo-600/20 transition-all"
-        >
-          <RefreshCw className={`w-4 h-4 ${polling ? 'animate-spin' : ''}`} />
-          <span>{polling ? 'Memeriksa...' : 'Jalankan Poll Sekarang'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleSendReport}
+            disabled={reportSending}
+            className="px-4 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 border border-slate-700 transition-all"
+          >
+            <FileText className="w-4 h-4 text-emerald-400" />
+            <span>{reportSending ? 'Mengirim...' : 'Kirim Laporan Harian'}</span>
+          </button>
+          <button
+            onClick={handlePollNow}
+            disabled={polling}
+            className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-indigo-600/20 transition-all"
+          >
+            <RefreshCw className={`w-4 h-4 ${polling ? 'animate-spin' : ''}`} />
+            <span>{polling ? 'Memeriksa...' : 'Jalankan Poll Sekarang'}</span>
+          </button>
+        </div>
       </div>
+
+      {reportStatus && (
+        <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+          {reportStatus}
+        </div>
+      )}
 
       {/* KPI Grid */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">

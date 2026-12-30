@@ -355,3 +355,60 @@ async def run_backup_cycle(workspace_id: int = 1) -> Dict[str, Any]:
         return {"ok": True, "total": 0, "results": []}
     results = await asyncio.gather(*[backup_single_device(d, workspace_id) for d in devices])
     return {"ok": True, "total": len(results), "results": results}
+
+
+async def generate_and_send_daily_report(workspace_id: int = 1, send_tg: bool = True) -> Dict[str, Any]:
+    """Generate daily NOC shift summary & weak-RX preventive maintenance list."""
+    settings = db.get_settings(workspace_id)
+    devices = db.list_devices(workspace_id)
+    olts = db.list_olts(workspace_id)
+    incidents = db.list_incidents("all", 100, workspace_id)
+    open_inc = [i for i in incidents if i.get("status") == "open"]
+
+    online_dev = sum(1 for d in devices if (d.get("status") or "").lower() == "online")
+    online_olt = sum(1 for o in olts if (o.get("status") or "").lower() == "online")
+    total_onu = sum(int(o.get("total_onus") or 0) for o in olts)
+    online_onu = sum(int(o.get("online_onus") or 0) for o in olts)
+
+    # Collect weak RX ONUs (-35 < rx < -27) across all OLTs
+    weak_onus = []
+    for o in olts:
+        for onu in db.list_olt_onus(o["id"]):
+            rx = onu.get("rx_power")
+            if rx is not None and -35.0 < float(rx) < -27.0:
+                weak_onus.append({
+                    "olt": o["name"],
+                    "pon": f"{onu.get('pon_port')}:{onu.get('onu_id')}",
+                    "name": onu.get("name") or onu.get("sn") or "ONU",
+                    "rx": float(rx),
+                })
+    weak_onus.sort(key=lambda x: x["rx"])
+
+    lines = [
+        f"☀️ <b>LAPORAN SHIFT HARIAN NOC</b> ({datetime.now().strftime('%d-%m-%Y %H:%M')})",
+        "",
+        f"📡 <b>Router MikroTik:</b> {online_dev}/{len(devices)} Online",
+        f"🔌 <b>OLT &amp; ONU:</b> {online_olt}/{len(olts)} OLT Online • {online_onu}/{total_onu} ONU Online",
+        f"🚨 <b>Insiden Terbuka:</b> {len(open_inc)} (Total tercatat: {len(incidents)})",
+    ]
+    if weak_onus:
+        lines.append("")
+        lines.append("⚠️ <b>Preventive Maintenance (RX &lt; -27 dBm):</b>")
+        for w in weak_onus[:10]:
+            lines.append(f"• {w['name']} ({w['olt']} {w['pon']}): <b>{w['rx']} dBm</b>")
+    else:
+        lines.append("")
+        lines.append("✅ Tidak ada ONU dengan redaman kritis (&lt; -27 dBm).")
+
+    report_html = "\n".join(lines)
+    tg_res = {"ok": False, "skipped": True}
+    if send_tg and settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
+        tg_res = await conn.send_telegram_message(settings["telegram_bot_token"], settings["telegram_chat_id"], report_html)
+
+    db.log_audit("report_worker", "daily_shift_report", "Laporan Shift Harian NOC", ["list_devices", "list_olts"], f"Router {online_dev}/{len(devices)}, ONU {online_onu}/{total_onu}, Weak RX: {len(weak_onus)}", workspace_id)
+    return {
+        "ok": True,
+        "report": report_html,
+        "telegram": tg_res,
+        "weak_onus_count": len(weak_onus),
+    }

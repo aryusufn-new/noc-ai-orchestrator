@@ -25,6 +25,7 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(poller.run_poll_cycle, "interval", seconds=interval, id="noc_poller", replace_existing=True)
     scheduler.add_job(poller.poll_telegram_callbacks, "interval", seconds=5, id="tg_poller", replace_existing=True)
     scheduler.add_job(poller.run_backup_cycle, "cron", hour=2, minute=0, id="nightly_backup", replace_existing=True)
+    scheduler.add_job(poller.generate_and_send_daily_report, "cron", hour=8, minute=0, id="daily_shift_report", replace_existing=True)
     scheduler.start()
     yield
     scheduler.shutdown(wait=False)
@@ -628,6 +629,11 @@ async def backup_device_endpoint(device_id: int):
     if not dev:
         raise HTTPException(status_code=404, detail="Router tidak ditemukan")
     return await poller.backup_single_device(dev, 1)
+
+
+@protected.post("/reports/daily/send")
+async def send_daily_report_endpoint():
+    return await poller.generate_and_send_daily_report(1, send_tg=True)
 
 
 @protected.get("/settings")

@@ -76,6 +76,7 @@ export const getBackups = () => api.get('/backups');
 export const getBackupDetail = (id) => api.get(`/backups/${id}`);
 export const runBackupNow = () => api.post('/backups/run-now');
 export const backupDevice = (deviceId) => api.post(`/backups/device/${deviceId}`);
+export const sendDailyReport = () => api.post('/reports/daily/send');
 
 export const getSettings = () => api.get('/settings');
 export const updateSettings = (data) => api.put('/settings', data);
