@@ -1,12 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Save, Send, PlugZap, CheckCircle2, AlertCircle } from 'lucide-react';
-import { getSettings, updateSettings, testTelegram, testConnectors } from '../api';
+import { Save, Send, CheckCircle2, AlertCircle } from 'lucide-react';
+import { getSettings, updateSettings, testTelegram } from '../api';
 
 export default function Settings() {
   const [form, setForm] = useState({
-    nms_url: 'http://host.docker.internal:8082/api',
-    dashboard_url: 'http://host.docker.internal:8080/api',
-    dashboard_token: '',
     telegram_bot_token: '',
     telegram_chat_id: '',
     ai_provider: 'builtin',
@@ -48,25 +45,11 @@ export default function Settings() {
     }
   };
 
-  const handleTestConnectors = async () => {
-    setMsg(null);
-    setErr(null);
-    try {
-      await updateSettings(form);
-      const res = await testConnectors();
-      const nmsOk = res.data?.nms?.ok ? '✅ Terhubung' : `❌ Gagal (${res.data?.nms?.error})`;
-      const dashOk = res.data?.dashboard?.ok ? '✅ Terhubung' : `⚠️ ${res.data?.dashboard?.error}`;
-      setMsg(`NMS: ${nmsOk} | Dashboard: ${dashOk}`);
-    } catch {
-      setErr('Gagal menguji connector');
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-2xl font-extrabold text-white tracking-tight">Integrasi & Settings</h1>
-        <p className="text-xs text-slate-400">Hubungkan ke mikrotik-cloud-nms, mikrotik-dashboard, Telegram Bot, & AI Provider</p>
+        <h1 className="text-2xl font-extrabold text-white tracking-tight">Settings & Telegram Bot</h1>
+        <p className="text-xs text-slate-400">Konfigurasi notifikasi Telegram NOC, AI Provider, & interval poller mandiri</p>
       </div>
 
       {msg && (
@@ -83,42 +66,8 @@ export default function Settings() {
       )}
 
       <form onSubmit={handleSave} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-6">
-        {/* Connectors */}
         <div className="space-y-3">
-          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">1. Sumber Data Jaringan</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">URL API mikrotik-cloud-nms</label>
-              <input
-                type="text"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                value={form.nms_url || ''}
-                onChange={(e) => setForm({ ...form, nms_url: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">URL API mikrotik-dashboard</label>
-              <input
-                type="text"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                value={form.dashboard_url || ''}
-                onChange={(e) => setForm({ ...form, dashboard_url: e.target.value })}
-              />
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleTestConnectors}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
-          >
-            <PlugZap className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Tes Koneksi NMS & Dashboard</span>
-          </button>
-        </div>
-
-        {/* Telegram */}
-        <div className="space-y-3 pt-4 border-t border-slate-800">
-          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">2. Telegram NOC Bot (Alert & Approval)</h2>
+          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">1. Telegram NOC Bot (Alert & Approval)</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">Telegram Bot Token</label>
@@ -151,9 +100,8 @@ export default function Settings() {
           </button>
         </div>
 
-        {/* AI Provider */}
         <div className="space-y-3 pt-4 border-t border-slate-800">
-          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">3. Otak Karyawan AI & Poller</h2>
+          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">2. Otak Karyawan AI & Poller</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">AI Provider</label>

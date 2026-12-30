@@ -8,6 +8,13 @@ const api = axios.create({
 export const getOverview = () => api.get('/overview');
 export const runPollNow = () => api.post('/poller/run-now');
 
+export const getDevices = () => api.get('/devices');
+export const createDevice = (data) => api.post('/devices', data);
+export const updateDevice = (id, data) => api.put(`/devices/${id}`, data);
+export const deleteDevice = (id) => api.delete(`/devices/${id}`);
+export const testDevice = (id) => api.post(`/devices/${id}/test`);
+export const probeDeviceResource = (data) => api.post('/devices/probe-resource', data);
+
 export const getIncidents = (status = 'all') => api.get('/incidents', { params: { status } });
 export const ackIncident = (id) => api.post(`/incidents/${id}/ack`);
 export const resolveIncident = (id) => api.post(`/incidents/${id}/resolve`);
@@ -29,7 +36,5 @@ export const getAuditLogs = () => api.get('/audit-logs');
 export const getSettings = () => api.get('/settings');
 export const updateSettings = (data) => api.put('/settings', data);
 export const testTelegram = () => api.post('/settings/test-telegram');
-export const testConnectors = () => api.post('/settings/test-connectors');
 
 export default api;
-

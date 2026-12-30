@@ -1,26 +1,50 @@
+import asyncio
 import json
 import uuid
 from typing import Dict, Any, List, Tuple
 import httpx
 
 from . import database as db
-from . import connectors as conn
+from . import mikrotik_client as mk
 
 
 async def execute_approved_tool(tool_name: str, tool_args: Dict[str, Any], settings: dict) -> str:
-    """Execute a whitelisted action tool after human approval."""
-    nms_url = settings.get("nms_url", "")
+    """Execute a whitelisted action tool directly against MikroTik routers."""
     if tool_name == "test_device_connection":
         device_id = int(tool_args.get("device_id", 1))
-        res = await conn.trigger_nms_device_test(nms_url, device_id)
-        if res.get("ok"):
-            d = res["data"]
-            return f"Probe selesai: status={d.get('status')}, host={d.get('host')}"
-        return f"Gagal probe: {res.get('error')}"
+        dev = db.get_device(device_id, 1)
+        if not dev:
+            return f"Router ID {device_id} tidak ditemukan"
+
+        probe = await asyncio.to_thread(mk.probe_router, dev["host"], dev["api_port"], dev["ssh_port"], dev["winbox_port"])
+        new_status = "online" if probe["online"] else "offline"
+        updates: Dict[str, Any] = {"status": new_status}
+        if probe["api_port"]:
+            res, _ = await asyncio.to_thread(
+                mk.fetch_mikrotik_resource_detailed, dev["host"], dev["api_port"], dev["username"], dev["password"]
+            )
+            if res:
+                updates.update({
+                    "model": res["model"],
+                    "routeros_version": res["routeros_version"],
+                    "uptime": res["uptime"],
+                    "cpu_load": res["cpu_load"],
+                    "ram_usage": res["ram_usage"],
+                    "disk_usage": res["disk_usage"],
+                })
+        db.update_device(device_id, updates, 1)
+        return f"Probe {dev['name']} ({dev['host']}) selesai: status={new_status}"
 
     if tool_name == "kick_pppoe_session":
-        user = tool_args.get("username", "-")
-        return f"Permintaan kick PPPoE untuk '{user}' diteruskan ke mikrotik-dashboard."
+        device_id = int(tool_args.get("device_id", 1))
+        username = tool_args.get("username", "")
+        dev = db.get_device(device_id, 1)
+        if not dev:
+            return f"Router ID {device_id} tidak ditemukan"
+        ok, msg = await asyncio.to_thread(
+            mk.kick_pppoe_on_router, dev["host"], dev["api_port"], dev["username"], dev["password"], username
+        )
+        return msg
 
     if tool_name == "reboot_onu":
         onu = tool_args.get("onu_id", "-")
@@ -30,21 +54,17 @@ async def execute_approved_tool(tool_name: str, tool_args: Dict[str, Any], setti
 
 
 async def gather_noc_context(settings: dict) -> Dict[str, Any]:
-    """Read-only tools executed to give Karyawan AI live network state."""
-    nms_url = settings.get("nms_url", "")
-    fleet = await conn.fetch_nms_devices(nms_url)
-    topo = await conn.fetch_nms_topology(nms_url)
-    incidents = db.list_incidents(status="open", limit=10)
-    approvals = db.list_approvals(status="pending", limit=10)
-
-    devices = fleet.get("devices", [])
+    """Read-only context from local standalone devices, incidents, and approvals."""
+    devices = db.list_devices(1)
     online = [d for d in devices if (d.get("status") or "").lower() == "online"]
     offline = [d for d in devices if (d.get("status") or "").lower() != "online"]
     high_cpu = [d for d in devices if (d.get("cpu_usage") or d.get("cpu_load") or 0) > 80]
 
+    incidents = db.list_incidents(status="open", limit=10)
+    approvals = db.list_approvals(status="pending", limit=10)
+
     return {
-        "nms_connected": fleet.get("ok", False),
-        "nms_error": fleet.get("error"),
+        "standalone_mode": True,
         "total_routers": len(devices),
         "online_routers": len(online),
         "offline_routers": len(offline),
@@ -55,15 +75,14 @@ async def gather_noc_context(settings: dict) -> Dict[str, Any]:
                 "id": d.get("id"),
                 "name": d.get("name"),
                 "model": d.get("model"),
-                "ip": d.get("ip_address") or d.get("host"),
+                "ip": d.get("host"),
                 "status": d.get("status"),
                 "cpu": d.get("cpu_usage") or d.get("cpu_load"),
                 "ram": d.get("memory_usage") or d.get("ram_usage"),
                 "uptime": d.get("uptime"),
             }
-            for d in devices[:20]
+            for d in devices[:30]
         ],
-        "topology_nodes_count": len(topo.get("nodes", [])),
         "open_incidents": incidents,
         "pending_approvals": approvals,
     }
@@ -107,15 +126,14 @@ async def _call_openai_compat(base_url: str, api_key: str, model: str, system_pr
 
 
 def _builtin_noc_response(message: str, ctx: Dict[str, Any]) -> Tuple[str, List[str], Dict[str, Any] | None]:
-    """Deterministic smart NOC assistant fallback when no external LLM key is configured."""
     msg = message.lower()
-    tools = ["get_fleet_health", "get_topology_impact"]
+    tools = ["get_fleet_health", "get_open_incidents"]
     proposed = None
 
-    if not ctx["nms_connected"]:
+    if ctx["total_routers"] == 0:
         return (
-            f"⚠️ Saya belum bisa terhubung ke `mikrotik-cloud-nms` ({ctx.get('nms_error')}). "
-            "Cek URL API NMS di menu **Integrasi & Settings**.",
+            "📭 Belum ada router MikroTik yang didaftarkan di **NOC AI Orchestrator**.\n"
+            "Buka menu **Devices** di sebelah kiri untuk menambahkan router pertama Anda.",
             tools,
             None,
         )
@@ -141,15 +159,6 @@ def _builtin_noc_response(message: str, ctx: Dict[str, Any]) -> Tuple[str, List[
             lines.append(f"🚨 Terdapat **{len(ctx['open_incidents'])} insiden terbuka** dan **{len(ctx['pending_approvals'])} aksi menunggu approval**.")
         return "\n".join(lines), tools, proposed
 
-    if "pppoe" in msg or "kick" in msg or "putus" in msg:
-        tools.append("diagnose_pppoe_user")
-        return (
-            "🔍 Untuk diagnosa atau *kick* PPPoE user spesifik, pastikan connector `mikrotik-dashboard` sudah terhubung di Settings. "
-            "Jika ingin mereset koneksi router tertentu, sebutkan nama routernya agar saya buatkan tiket Approval.",
-            tools,
-            None,
-        )
-
     if "test" in msg or "probe" in msg or "cek ulang" in msg:
         first_dev = ctx["devices_summary"][0] if ctx["devices_summary"] else None
         if first_dev:
@@ -160,7 +169,7 @@ def _builtin_noc_response(message: str, ctx: Dict[str, Any]) -> Tuple[str, List[
             }
             return (
                 f"Saya siapkan aksi **test koneksi & sinkronisasi resource** untuk `{first_dev['name']}` ({first_dev['ip']}). "
-                "Silakan klik **Approve** pada kartu persetujuan di samping atau di Telegram.",
+                "Silakan klik **Approve** di menu Approval atau di Telegram.",
                 tools,
                 proposed,
             )
@@ -183,7 +192,7 @@ async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str
     provider = (settings.get("ai_provider") or "builtin").lower()
     api_key = (settings.get("ai_api_key") or "").strip()
 
-    tools_called = ["get_fleet_health", "get_topology_impact"]
+    tools_called = ["get_fleet_health", "get_open_incidents"]
     proposed_approval = None
 
     if provider in ("gemini", "openai", "ollama") and (api_key or provider == "ollama"):
@@ -225,4 +234,3 @@ async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str
         "message": ai_msg,
         "proposed_approval": created_approval,
     }
-

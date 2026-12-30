@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Optional
 from fastapi import FastAPI, HTTPException
@@ -7,6 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from . import database as db
 from . import connectors as conn
+from . import mikrotik_client as mk
 from . import ai_agent
 from . import poller
 
@@ -27,8 +29,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="NOC AI Orchestrator API",
-    description="NOC Automation, Rule Engine, & Karyawan AI Command Center",
-    version="1.0.0",
+    description="Standalone NOC Automation, Device Fleet, Rule Engine, & Karyawan AI Command Center",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -41,6 +43,43 @@ app.add_middleware(
 )
 
 
+class DeviceCreate(BaseModel):
+    name: Optional[str] = None
+    model: Optional[str] = None
+    host: Optional[str] = None
+    ip_address: Optional[str] = None
+    api_port: Optional[int] = 8728
+    ssh_port: Optional[int] = 22
+    winbox_port: Optional[int] = 8291
+    username: Optional[str] = "admin"
+    password: Optional[str] = ""
+    group_name: Optional[str] = "Default"
+
+
+class DeviceUpdate(BaseModel):
+    name: Optional[str] = None
+    model: Optional[str] = None
+    host: Optional[str] = None
+    ip_address: Optional[str] = None
+    api_port: Optional[int] = None
+    ssh_port: Optional[int] = None
+    winbox_port: Optional[int] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    group_name: Optional[str] = None
+
+
+class DeviceProbeRequest(BaseModel):
+    device_id: Optional[int] = None
+    host: Optional[str] = None
+    ip_address: Optional[str] = None
+    api_port: Optional[int] = 8728
+    ssh_port: Optional[int] = 22
+    winbox_port: Optional[int] = 8291
+    username: Optional[str] = "admin"
+    password: Optional[str] = ""
+
+
 class RuleCreate(BaseModel):
     name: str
     metric: str
@@ -51,7 +90,7 @@ class RuleCreate(BaseModel):
 
 
 class ApprovalDecision(BaseModel):
-    decision: str  # approve | reject
+    decision: str
     decided_by: str = "Admin NOC"
 
 
@@ -75,9 +114,7 @@ class SettingsUpdate(BaseModel):
 
 @app.get("/api/overview")
 async def get_overview():
-    settings = db.get_settings(1)
-    fleet = await conn.fetch_nms_devices(settings.get("nms_url", ""))
-    devices = fleet.get("devices", [])
+    devices = db.list_devices(1)
     online_count = sum(1 for d in devices if (d.get("status") or "").lower() == "online")
     incidents = db.list_incidents("all", 20, 1)
     open_incidents = [i for i in incidents if i.get("status") == "open"]
@@ -85,8 +122,7 @@ async def get_overview():
     audit_logs = db.list_audit_logs(10, 1)
 
     return {
-        "nms_connected": fleet.get("ok", False),
-        "nms_error": fleet.get("error"),
+        "standalone_mode": True,
         "total_routers": len(devices),
         "online_routers": online_count,
         "offline_routers": len(devices) - online_count,
@@ -99,6 +135,137 @@ async def get_overview():
     }
 
 
+# ── Standalone Devices Management ──
+@app.get("/api/devices")
+def list_devices_endpoint():
+    devs = db.list_devices(1)
+    return {"devices": devs, "total": len(devs)}
+
+
+@app.post("/api/devices/probe-resource")
+async def probe_device_resource_endpoint(body: DeviceProbeRequest):
+    target_host = (body.host or body.ip_address or "").strip()
+    if not target_host:
+        raise HTTPException(status_code=400, detail="IP Manajemen / Host wajib diisi")
+
+    password = body.password or ""
+    if not password and body.device_id:
+        existing = db.get_device(body.device_id, 1)
+        if existing:
+            password = existing.get("password") or ""
+
+    probe = await asyncio.to_thread(
+        mk.probe_router, target_host, body.api_port or 8728, body.ssh_port or 22, body.winbox_port or 8291
+    )
+    resource = None
+    api_error = None
+    if probe["api_port"]:
+        resource, api_error = await asyncio.to_thread(
+            mk.fetch_mikrotik_resource_detailed,
+            target_host,
+            body.api_port or 8728,
+            body.username or "admin",
+            password,
+        )
+
+    return {
+        "online": probe["online"],
+        "ports": probe,
+        "resource": resource,
+        "error": api_error,
+    }
+
+
+@app.post("/api/devices")
+async def create_device_endpoint(body: DeviceCreate):
+    target_host = (body.host or body.ip_address or "").strip()
+    if not target_host:
+        raise HTTPException(status_code=400, detail="IP Manajemen / Host wajib diisi")
+
+    probe = await asyncio.to_thread(
+        mk.probe_router, target_host, body.api_port or 8728, body.ssh_port or 22, body.winbox_port or 8291
+    )
+    resource = None
+    if probe["api_port"]:
+        resource, _ = await asyncio.to_thread(
+            mk.fetch_mikrotik_resource_detailed,
+            target_host,
+            body.api_port or 8728,
+            body.username or "admin",
+            body.password or "",
+        )
+
+    data = body.dict()
+    data["host"] = target_host
+    data["status"] = "online" if probe["online"] else "offline"
+    if resource:
+        data["model"] = (body.model or "").strip() or resource["model"]
+        data["name"] = (body.name or "").strip() or resource.get("identity") or f"MikroTik-{target_host}"
+        data["routeros_version"] = resource["routeros_version"]
+        data["uptime"] = resource["uptime"]
+        data["cpu_load"] = resource["cpu_load"]
+        data["ram_usage"] = resource["ram_usage"]
+        data["disk_usage"] = resource["disk_usage"]
+    else:
+        data["model"] = (body.model or "").strip() or "MikroTik Router"
+        data["name"] = (body.name or "").strip() or f"Router-{target_host}"
+
+    return db.add_device(data, 1)
+
+
+@app.put("/api/devices/{device_id}")
+def update_device_endpoint(device_id: int, body: DeviceUpdate):
+    existing = db.get_device(device_id, 1)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Device tidak ditemukan")
+
+    updates = body.dict(exclude_unset=True)
+    if "ip_address" in updates and not updates.get("host"):
+        updates["host"] = updates.pop("ip_address")
+    else:
+        updates.pop("ip_address", None)
+
+    return db.update_device(device_id, updates, 1)
+
+
+@app.delete("/api/devices/{device_id}")
+def delete_device_endpoint(device_id: int):
+    if not db.delete_device(device_id, 1):
+        raise HTTPException(status_code=404, detail="Device tidak ditemukan")
+    return {"message": "Device berhasil dihapus"}
+
+
+@app.post("/api/devices/{device_id}/test")
+async def test_device_endpoint(device_id: int):
+    dev = db.get_device(device_id, 1)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Device tidak ditemukan")
+
+    probe = await asyncio.to_thread(
+        mk.probe_router, dev["host"], dev["api_port"], dev["ssh_port"], dev["winbox_port"]
+    )
+    new_status = "online" if probe["online"] else "offline"
+    updates = {"status": new_status}
+    resource = None
+    if probe["api_port"]:
+        resource, _ = await asyncio.to_thread(
+            mk.fetch_mikrotik_resource_detailed, dev["host"], dev["api_port"], dev["username"], dev["password"]
+        )
+        if resource:
+            updates.update({
+                "model": resource["model"],
+                "routeros_version": resource["routeros_version"],
+                "uptime": resource["uptime"],
+                "cpu_load": resource["cpu_load"],
+                "ram_usage": resource["ram_usage"],
+                "disk_usage": resource["disk_usage"],
+            })
+
+    updated = db.update_device(device_id, updates, 1)
+    return {"device": updated, "ports": probe, "resource": resource}
+
+
+# ── Poller, Incidents, Approvals, Rules, Chat, Settings ──
 @app.post("/api/poller/run-now")
 async def trigger_poll_now():
     res = await poller.run_poll_cycle(1)
@@ -178,8 +345,7 @@ def toggle_rule_endpoint(rule_id: int):
 
 @app.delete("/api/rules/{rule_id}")
 def delete_rule_endpoint(rule_id: int):
-    ok = db.delete_rule(rule_id, 1)
-    if not ok:
+    if not db.delete_rule(rule_id, 1):
         raise HTTPException(status_code=404, detail="Rule tidak ditemukan")
     return {"message": "Rule berhasil dihapus"}
 
@@ -203,9 +369,7 @@ def get_audit_logs_endpoint(limit: int = 50):
 
 @app.get("/api/settings")
 def get_settings_endpoint():
-    s = db.get_settings(1)
-    # Mask sensitive keys slightly in GET while letting user know it's set
-    return s
+    return db.get_settings(1)
 
 
 @app.put("/api/settings")
@@ -230,12 +394,3 @@ async def test_telegram_endpoint():
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Gagal kirim pesan Telegram"))
     return res
-
-
-@app.post("/api/settings/test-connectors")
-async def test_connectors_endpoint():
-    s = db.get_settings(1)
-    nms = await conn.fetch_nms_devices(s.get("nms_url", ""))
-    dash = await conn.check_dashboard_health(s.get("dashboard_url", ""), s.get("dashboard_token", ""))
-    return {"nms": nms, "dashboard": dash}
-

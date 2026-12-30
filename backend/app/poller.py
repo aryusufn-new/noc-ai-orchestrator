@@ -1,9 +1,11 @@
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any
 
 from . import database as db
 from . import connectors as conn
+from . import mikrotik_client as mk
 from . import ai_agent
 
 poller_state: Dict[str, Any] = {
@@ -25,19 +27,48 @@ def _in_cooldown(last_triggered: str | None, cooldown_min: int) -> bool:
         return False
 
 
+def _probe_and_update_single_device(dev: dict, workspace_id: int) -> dict:
+    probe = mk.probe_router(dev["host"], dev["api_port"], dev["ssh_port"], dev["winbox_port"])
+    new_status = "online" if probe["online"] else "offline"
+    updates: Dict[str, Any] = {"status": new_status}
+
+    if probe["api_port"]:
+        res, _ = mk.fetch_mikrotik_resource_detailed(
+            dev["host"],
+            port=dev["api_port"],
+            username=dev["username"],
+            password=dev["password"],
+        )
+        if res:
+            updates.update({
+                "model": res["model"],
+                "routeros_version": res["routeros_version"],
+                "uptime": res["uptime"],
+                "cpu_load": res["cpu_load"],
+                "ram_usage": res["ram_usage"],
+                "disk_usage": res["disk_usage"],
+            })
+
+    updated = db.update_device(dev["id"], updates, workspace_id)
+    return updated or dev
+
+
 async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
     settings = db.get_settings(workspace_id)
-    nms_url = settings.get("nms_url", "")
     poller_state["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     poller_state["total_polls"] += 1
 
-    fleet = await conn.fetch_nms_devices(nms_url)
-    if not fleet.get("ok"):
-        poller_state["last_status"] = "nms_unreachable"
-        poller_state["last_error"] = fleet.get("error")
-        return {"ok": False, "error": fleet.get("error"), "incidents_created": 0}
+    raw_devices = db.list_devices(workspace_id)
+    if not raw_devices:
+        poller_state["last_status"] = "ok"
+        poller_state["last_error"] = None
+        return {"ok": True, "devices_checked": 0, "incidents_created": 0}
 
-    devices = fleet.get("devices", [])
+    # Probe all devices concurrently in threadpool
+    devices = await asyncio.gather(
+        *[asyncio.to_thread(_probe_and_update_single_device, d, workspace_id) for d in raw_devices]
+    )
+
     rules = [r for r in db.list_rules(workspace_id) if r.get("is_active")]
     open_incidents = db.list_incidents(status="open", limit=50, workspace_id=workspace_id)
     open_device_ids = {i.get("root_device_id") for i in open_incidents}
@@ -55,7 +86,7 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
         if offline_rule and status != "online" and dev_id not in open_device_ids:
             if not _in_cooldown(offline_rule.get("last_triggered_at"), offline_rule.get("cooldown_minutes", 5)):
                 diagnosis = (
-                    f"🤖 AI NOC: Router {dev_name} ({dev.get('ip_address') or dev.get('host')}) tidak merespons probe API/SSH/WinBox. "
+                    f"🤖 AI NOC: Router {dev_name} ({dev.get('host')}) tidak merespons probe API/SSH/WinBox. "
                     "Disarankan verifikasi ulang koneksi atau cek jalur upstream."
                 )
                 inc = db.create_incident({
@@ -83,7 +114,7 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
                 if settings.get("telegram_bot_token") and settings.get("telegram_chat_id"):
                     tg_text = (
                         f"🚨 <b>NOC ALERT: ROUTER OFFLINE</b>\n"
-                        f"• Router: <b>{dev_name}</b> ({dev.get('ip_address') or dev.get('host')})\n"
+                        f"• Router: <b>{dev_name}</b> ({dev.get('host')})\n"
                         f"• Diagnosis: {diagnosis}\n\n"
                         f"Klik tombol di bawah untuk test ulang koneksi:"
                     )
@@ -94,7 +125,7 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
                         approval_id=apr_id,
                     )
 
-                db.log_audit("poller", "rule_triggered", offline_rule["name"], ["fetch_nms_devices"], f"Incident #{inc['id']} dibuat untuk {dev_name}", workspace_id)
+                db.log_audit("poller", "rule_triggered", offline_rule["name"], ["probe_router"], f"Incident #{inc['id']} dibuat untuk {dev_name}", workspace_id)
 
         # Rule 2: High CPU
         cpu_rule = next((r for r in rules if r["metric"] == "cpu_usage"), None)
@@ -124,7 +155,6 @@ async def run_poll_cycle(workspace_id: int = 1) -> Dict[str, Any]:
 
 
 async def poll_telegram_callbacks(workspace_id: int = 1):
-    """Lightweight long-poll free Telegram callback & chat handler."""
     import httpx
     settings = db.get_settings(workspace_id)
     token = (settings.get("telegram_bot_token") or "").strip()
@@ -167,4 +197,3 @@ async def poll_telegram_callbacks(workspace_id: int = 1):
                         await conn.send_telegram_message(token, chat_id, resp["message"]["content"])
     except Exception:
         pass
-

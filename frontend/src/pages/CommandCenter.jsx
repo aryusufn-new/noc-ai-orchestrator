@@ -90,7 +90,7 @@ export default function CommandCenter() {
             {data?.online_routers ?? 0} / {data?.total_routers ?? 0}
           </p>
           <p className="text-[11px] text-slate-400 mt-1">
-            {data?.nms_connected ? 'Terhubung ke mikrotik-cloud-nms' : 'NMS belum terhubung'}
+            Direct RouterOS API Poller
           </p>
         </div>
 

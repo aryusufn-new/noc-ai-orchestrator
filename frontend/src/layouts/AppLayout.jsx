@@ -3,6 +3,7 @@ import { NavLink, Outlet } from 'react-router-dom';
 import {
   Bot,
   Activity,
+  Server,
   MessageSquareCode,
   ShieldCheck,
   Workflow,
@@ -13,13 +14,16 @@ import { getOverview } from '../api';
 
 export default function AppLayout() {
   const [pendingCount, setPendingCount] = useState(0);
-  const [nmsConnected, setNmsConnected] = useState(false);
+  const [fleetStats, setFleetStats] = useState({ online: 0, total: 0 });
 
   const refreshBadge = async () => {
     try {
       const res = await getOverview();
       setPendingCount(res.data?.pending_approvals_count || 0);
-      setNmsConnected(Boolean(res.data?.nms_connected));
+      setFleetStats({
+        online: res.data?.online_routers || 0,
+        total: res.data?.total_routers || 0,
+      });
     } catch {
       // ignore
     }
@@ -33,15 +37,15 @@ export default function AppLayout() {
 
   const navItems = [
     { name: 'Command Center', path: '/', icon: Activity },
+    { name: 'Devices', path: '/devices', icon: Server, badge: fleetStats.total > 0 ? fleetStats.total : null },
     { name: 'Karyawan AI Chat', path: '/chat', icon: MessageSquareCode },
-    { name: 'Approval & Audit', path: '/approvals', icon: ShieldCheck, badge: pendingCount },
+    { name: 'Approval & Audit', path: '/approvals', icon: ShieldCheck, badge: pendingCount > 0 ? pendingCount : null, badgeAmber: true },
     { name: 'Rule Engine', path: '/rules', icon: Workflow },
-    { name: 'Integrasi & Settings', path: '/settings', icon: Settings },
+    { name: 'Settings & Bot', path: '/settings', icon: Settings },
   ];
 
   return (
     <div className="flex h-screen w-screen bg-slate-950 text-slate-100 overflow-hidden">
-      {/* Sidebar */}
       <aside className="w-64 min-w-[16rem] bg-slate-900/80 border-r border-slate-800 p-5 flex flex-col justify-between">
         <div>
           <div className="flex items-center gap-3 px-2 py-2 mb-7">
@@ -50,7 +54,7 @@ export default function AppLayout() {
             </div>
             <div>
               <h1 className="text-sm font-extrabold tracking-tight text-white">NOC AI</h1>
-              <p className="text-[11px] font-semibold text-indigo-400">Orchestrator v1</p>
+              <p className="text-[11px] font-semibold text-indigo-400">Standalone v1</p>
             </div>
           </div>
 
@@ -74,8 +78,10 @@ export default function AppLayout() {
                     <Icon className="w-4 h-4" />
                     <span>{item.name}</span>
                   </div>
-                  {item.badge > 0 && (
-                    <span className="px-2 py-0.5 text-[10px] rounded-full bg-amber-500 text-slate-950 font-extrabold">
+                  {item.badge && (
+                    <span className={`px-2 py-0.5 text-[10px] rounded-full font-extrabold ${
+                      item.badgeAmber ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-200'
+                    }`}>
                       {item.badge}
                     </span>
                   )}
@@ -85,23 +91,21 @@ export default function AppLayout() {
           </nav>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs space-y-2">
+        <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-slate-400 font-medium">Status NMS</span>
-            <span className={`inline-flex items-center gap-1.5 font-bold ${nmsConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+            <span className="text-slate-400 font-medium">Mode Mandiri</span>
+            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-400">
               <Radio className="w-3.5 h-3.5" />
-              {nmsConnected ? 'Terhubung' : 'Cek Settings'}
+              {fleetStats.online}/{fleetStats.total} Online
             </span>
           </div>
-          <p className="text-[11px] text-slate-500">Poller 24/7 aktif di background</p>
+          <p className="text-[11px] text-slate-500">Direct RouterOS Poller aktif</p>
         </div>
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 h-full overflow-y-auto p-6">
         <Outlet context={{ refreshBadge }} />
       </main>
     </div>
   );
 }
-

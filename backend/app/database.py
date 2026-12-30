@@ -120,6 +120,31 @@ def init_db():
         )
     """)
 
+    # Standalone Devices (MikroTik Routers)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT 'MikroTik Router',
+            host TEXT NOT NULL,
+            api_port INTEGER NOT NULL DEFAULT 8728,
+            ssh_port INTEGER NOT NULL DEFAULT 22,
+            winbox_port INTEGER NOT NULL DEFAULT 8291,
+            username TEXT NOT NULL DEFAULT 'admin',
+            password TEXT NOT NULL DEFAULT '',
+            group_name TEXT NOT NULL DEFAULT 'Default',
+            routeros_version TEXT NOT NULL DEFAULT '7.x',
+            status TEXT NOT NULL DEFAULT 'online',
+            cpu_load INTEGER DEFAULT 0,
+            ram_usage INTEGER DEFAULT 0,
+            disk_usage INTEGER DEFAULT 0,
+            uptime TEXT DEFAULT '-',
+            last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
     # Seed default settings for workspace 1
@@ -414,3 +439,86 @@ def list_chat_messages(limit: int = 40, workspace_id: int = 1) -> list:
             d["tools_called"] = []
         out.append(d)
     return out
+
+
+def _format_device(row: dict) -> dict:
+    d = dict(row)
+    d["ip_address"] = d.get("host", "")
+    d["cpu_usage"] = d.get("cpu_load", 0)
+    d["memory_usage"] = d.get("ram_usage", 0)
+    return d
+
+
+def list_devices(workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM devices WHERE workspace_id = ? ORDER BY id ASC", (workspace_id,)).fetchall()
+    conn.close()
+    return [_format_device(dict(r)) for r in rows]
+
+
+def get_device(device_id: int, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM devices WHERE id = ? AND workspace_id = ?", (device_id, workspace_id)).fetchone()
+    conn.close()
+    return _format_device(dict(row)) if row else None
+
+
+def add_device(data: dict, workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    host_val = data.get("host") or data.get("ip_address") or ""
+    cur.execute("""
+        INSERT INTO devices (
+            workspace_id, name, model, host, api_port, ssh_port, winbox_port,
+            username, password, group_name, routeros_version, status, cpu_load, ram_usage, disk_usage, uptime
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        workspace_id,
+        data.get("name") or f"Router-{host_val}",
+        data.get("model") or "MikroTik Router",
+        host_val,
+        int(data.get("api_port") or 8728),
+        int(data.get("ssh_port") or 22),
+        int(data.get("winbox_port") or 8291),
+        data.get("username") or "admin",
+        data.get("password") or "",
+        data.get("group_name") or "Default",
+        data.get("routeros_version") or "7.x",
+        data.get("status") or "online",
+        int(data.get("cpu_load") or 0),
+        int(data.get("ram_usage") or 0),
+        int(data.get("disk_usage") or 0),
+        data.get("uptime") or "-",
+    ))
+    did = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return get_device(did, workspace_id)
+
+
+def update_device(device_id: int, data: dict, workspace_id: int = 1) -> dict | None:
+    conn = get_db()
+    allowed = [
+        "name", "model", "host", "api_port", "ssh_port", "winbox_port",
+        "username", "password", "group_name", "routeros_version", "status",
+        "cpu_load", "ram_usage", "disk_usage", "uptime",
+    ]
+    updates = {k: v for k, v in data.items() if k in allowed and v is not None}
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+        vals = list(updates.values()) + [device_id, workspace_id]
+        conn.execute(
+            f"UPDATE devices SET {set_clause}, last_checked_at = CURRENT_TIMESTAMP WHERE id = ? AND workspace_id = ?",
+            vals,
+        )
+        conn.commit()
+    conn.close()
+    return get_device(device_id, workspace_id)
+
+
+def delete_device(device_id: int, workspace_id: int = 1) -> bool:
+    conn = get_db()
+    cur = conn.execute("DELETE FROM devices WHERE id = ? AND workspace_id = ?", (device_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
