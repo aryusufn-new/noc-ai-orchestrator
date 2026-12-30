@@ -90,6 +90,7 @@ def _probe_and_scan_single_olt(olt: dict, workspace_id: int) -> dict:
 def _probe_and_update_single_monitor(mon: dict, workspace_id: int) -> dict:
     res = mk.probe_universal_target(mon["host"], mon.get("port", 0))
     new_status = "online" if res["online"] else "offline"
+    db.add_monitor_sample(mon["id"], res["latency_ms"], res["packet_loss"], res["online"])
     return db.update_monitor(mon["id"], new_status, res["latency_ms"], res["packet_loss"], workspace_id) or mon
 
 

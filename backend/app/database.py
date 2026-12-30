@@ -231,6 +231,18 @@ def init_db():
         )
     """)
 
+    # Ping / Latency History per Monitor (for Wallboard sparklines & Detail chart)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS monitor_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            monitor_id INTEGER NOT NULL,
+            latency_ms REAL,
+            packet_loss INTEGER NOT NULL DEFAULT 0,
+            online INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
     # Seed default admin user if empty
@@ -826,18 +838,61 @@ def get_backup(backup_id: int, workspace_id: int = 1) -> dict | None:
 
 
 # ── Universal Monitors Helpers ──
+def add_monitor_sample(monitor_id: int, latency_ms: float | None, packet_loss: int, online: bool):
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO monitor_history (monitor_id, latency_ms, packet_loss, online) VALUES (?, ?, ?, ?)",
+        (monitor_id, latency_ms, int(packet_loss), 1 if online else 0),
+    )
+    # Keep last 150 samples per monitor
+    conn.execute(
+        "DELETE FROM monitor_history WHERE monitor_id = ? AND id NOT IN (SELECT id FROM monitor_history WHERE monitor_id = ? ORDER BY id DESC LIMIT 150)",
+        (monitor_id, monitor_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_monitor_history(monitor_id: int, limit: int = 60) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT latency_ms, packet_loss, online, created_at FROM monitor_history WHERE monitor_id = ? ORDER BY id DESC LIMIT ?",
+        (monitor_id, limit),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in reversed(rows)]
+
+
 def list_monitors(workspace_id: int = 1) -> list:
     conn = get_db()
-    rows = conn.execute("SELECT * FROM monitors WHERE workspace_id = ? ORDER BY id ASC", (workspace_id,)).fetchall()
+    rows = conn.execute("SELECT * FROM monitors WHERE workspace_id = ? ORDER BY category, id ASC", (workspace_id,)).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    result = []
+    for r in rows:
+        d = dict(r)
+        hist = get_monitor_history(d["id"], limit=40)
+        lat_vals = [h["latency_ms"] for h in hist if h.get("latency_ms") is not None]
+        d["history"] = hist
+        d["avg_ms"] = round(sum(lat_vals) / len(lat_vals), 2) if lat_vals else d.get("latency_ms")
+        d["base_ms"] = round(min(lat_vals), 2) if lat_vals else d.get("latency_ms")
+        d["avg_loss"] = round(sum(h.get("packet_loss", 0) for h in hist) / len(hist), 1) if hist else (d.get("packet_loss") or 0)
+        result.append(d)
+    return result
 
 
 def get_monitor(monitor_id: int, workspace_id: int = 1) -> dict | None:
     conn = get_db()
     row = conn.execute("SELECT * FROM monitors WHERE id = ? AND workspace_id = ?", (monitor_id, workspace_id)).fetchone()
     conn.close()
-    return dict(row) if row else None
+    if not row:
+        return None
+    d = dict(row)
+    hist = get_monitor_history(d["id"], limit=100)
+    lat_vals = [h["latency_ms"] for h in hist if h.get("latency_ms") is not None]
+    d["history"] = hist
+    d["avg_ms"] = round(sum(lat_vals) / len(lat_vals), 2) if lat_vals else d.get("latency_ms")
+    d["base_ms"] = round(min(lat_vals), 2) if lat_vals else d.get("latency_ms")
+    return d
 
 
 def add_monitor(data: dict, workspace_id: int = 1) -> dict:
@@ -876,6 +931,7 @@ def update_monitor(monitor_id: int, status: str, latency_ms: float | None, packe
 
 def delete_monitor(monitor_id: int, workspace_id: int = 1) -> bool:
     conn = get_db()
+    conn.execute("DELETE FROM monitor_history WHERE monitor_id = ?", (monitor_id,))
     cur = conn.execute("DELETE FROM monitors WHERE id = ? AND workspace_id = ?", (monitor_id, workspace_id))
     conn.commit()
     conn.close()

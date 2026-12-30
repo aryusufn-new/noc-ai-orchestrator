@@ -399,15 +399,20 @@ def run_mtr_probe(
         for line in (proc.stdout or "").splitlines():
             m = re.match(r"^\s*(\d+)\.\|\-\-\s+(\S+)\s+([\d.]+)%\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", line)
             if m:
+                avg_v = float(m.group(6))
+                best_v = float(m.group(7))
+                worst_v = float(m.group(8))
+                jitter_v = round(max(0.0, (worst_v - best_v) / 2.0), 2)
                 hops.append({
                     "hop": int(m.group(1)),
                     "address": m.group(2),
                     "loss": float(m.group(3)),
                     "sent": int(m.group(4)),
-                    "last": f"{m.group(5)}ms",
-                    "avg": f"{m.group(6)}ms",
-                    "best": f"{m.group(7)}ms",
-                    "worst": f"{m.group(8)}ms",
+                    "last": float(m.group(5)),
+                    "avg": avg_v,
+                    "best": best_v,
+                    "worst": worst_v,
+                    "jitter": jitter_v,
                 })
         if hops:
             return {"ok": True, "source": "Server NOC (MTR)", "target": tgt, "hops": hops}

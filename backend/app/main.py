@@ -683,6 +683,15 @@ async def create_monitor_endpoint(body: MonitorCreate):
         "latency_ms": res["latency_ms"],
         "packet_loss": res["packet_loss"],
     }, 1)
+    db.add_monitor_sample(mon["id"], res["latency_ms"], res["packet_loss"], res["online"])
+    return db.get_monitor(mon["id"], 1)
+
+
+@protected.get("/monitors/{monitor_id}")
+def get_monitor_detail_endpoint(monitor_id: int):
+    mon = db.get_monitor(monitor_id, 1)
+    if not mon:
+        raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
     return mon
 
 
@@ -692,6 +701,7 @@ async def test_monitor_endpoint(monitor_id: int):
     if not mon:
         raise HTTPException(status_code=404, detail="Monitor tidak ditemukan")
     res = await asyncio.to_thread(mk.probe_universal_target, mon["host"], mon["port"])
+    db.add_monitor_sample(monitor_id, res["latency_ms"], res["packet_loss"], res["online"])
     updated = db.update_monitor(
         monitor_id,
         "online" if res["online"] else "offline",

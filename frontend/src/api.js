@@ -79,6 +79,7 @@ export const backupDevice = (deviceId) => api.post(`/backups/device/${deviceId}`
 export const sendDailyReport = () => api.post('/reports/daily/send');
 
 export const getMonitors = () => api.get('/monitors');
+export const getMonitorDetail = (id) => api.get(`/monitors/${id}`);
 export const createMonitor = (data) => api.post('/monitors', data);
 export const testMonitor = (id) => api.post(`/monitors/${id}/test`);
 export const deleteMonitor = (id) => api.delete(`/monitors/${id}`);
