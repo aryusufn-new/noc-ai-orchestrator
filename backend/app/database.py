@@ -33,7 +33,7 @@ def init_db():
             telegram_bot_token TEXT DEFAULT '',
             telegram_chat_id TEXT DEFAULT '',
             ai_provider TEXT DEFAULT 'builtin',
-            ai_model TEXT DEFAULT 'gemini-2.0-flash',
+            ai_model TEXT DEFAULT 'gemini-3.8-flash',
             ai_api_key TEXT DEFAULT '',
             ai_base_url TEXT DEFAULT '',
             poll_interval_sec INTEGER DEFAULT 30,
@@ -153,7 +153,7 @@ def init_db():
         cur.execute("""
             INSERT INTO settings (
                 workspace_id, nms_url, dashboard_url, ai_provider, ai_model, poll_interval_sec, auto_triage_enabled
-            ) VALUES (1, 'http://host.docker.internal:8082/api', 'http://host.docker.internal:8080/api', 'builtin', 'gemini-2.0-flash', 30, 1)
+            ) VALUES (1, 'http://host.docker.internal:8082/api', 'http://host.docker.internal:8080/api', 'builtin', 'gemini-3.8-flash', 30, 1)
         """)
 
     # Seed default NOC rules

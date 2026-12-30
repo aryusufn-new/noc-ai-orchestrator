@@ -180,3 +180,4 @@ def kick_pppoe_on_router(
             pool.disconnect()
         except Exception:
             pass
+

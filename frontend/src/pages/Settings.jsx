@@ -7,7 +7,7 @@ export default function Settings() {
     telegram_bot_token: '',
     telegram_chat_id: '',
     ai_provider: 'builtin',
-    ai_model: 'gemini-2.0-flash',
+    ai_model: 'gemini-3.8-flash',
     ai_api_key: '',
     ai_base_url: '',
     poll_interval_sec: 30,

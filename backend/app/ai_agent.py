@@ -89,7 +89,7 @@ async def gather_noc_context(settings: dict) -> Dict[str, Any]:
 
 
 async def _call_gemini(api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model or 'gemini-2.0-flash'}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model or 'gemini-3.8-flash'}:generateContent?key={api_key}"
     payload = {
         "contents": [
             {"role": "user", "parts": [{"text": f"{system_prompt}\n\nPertanyaan/Event:\n{user_prompt}"}]}
@@ -204,7 +204,7 @@ async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str
         )
         try:
             if provider == "gemini":
-                reply = await _call_gemini(api_key, settings.get("ai_model", "gemini-2.0-flash"), system_prompt, user_message)
+                reply = await _call_gemini(api_key, settings.get("ai_model", "gemini-3.8-flash"), system_prompt, user_message)
             else:
                 base_url = settings.get("ai_base_url") or ("http://localhost:11434/v1" if provider == "ollama" else "https://api.openai.com/v1")
                 reply = await _call_openai_compat(base_url, api_key, settings.get("ai_model", "gpt-4o-mini"), system_prompt, user_message)
