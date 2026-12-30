@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, Navigate, useNavigate } from 'react-router-dom';
 import {
   Bot,
   Activity,
@@ -9,10 +9,16 @@ import {
   Workflow,
   Settings,
   Radio,
+  LogOut,
 } from 'lucide-react';
 import { getOverview } from '../api';
 
 export default function AppLayout() {
+  const navigate = useNavigate();
+  const token = localStorage.getItem('noc_token');
+  const userStr = localStorage.getItem('noc_user');
+  const currentUser = userStr ? JSON.parse(userStr) : { username: 'admin', full_name: 'Admin NOC', role: 'admin' };
+
   const [pendingCount, setPendingCount] = useState(0);
   const [fleetStats, setFleetStats] = useState({ online: 0, total: 0 });
 
@@ -30,10 +36,21 @@ export default function AppLayout() {
   };
 
   useEffect(() => {
+    if (!token) return;
     refreshBadge();
     const timer = setInterval(refreshBadge, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [token]);
+
+  if (!token) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const handleLogout = () => {
+    localStorage.removeItem('noc_token');
+    localStorage.removeItem('noc_user');
+    navigate('/login', { replace: true });
+  };
 
   const navItems = [
     { name: 'Command Center', path: '/', icon: Activity },
@@ -42,7 +59,7 @@ export default function AppLayout() {
     { name: 'Karyawan AI Chat', path: '/chat', icon: MessageSquareCode },
     { name: 'Approval & Audit', path: '/approvals', icon: ShieldCheck, badge: pendingCount > 0 ? pendingCount : null, badgeAmber: true },
     { name: 'Rule Engine', path: '/rules', icon: Workflow },
-    { name: 'Settings & Bot', path: '/settings', icon: Settings },
+    ...(currentUser.role === 'admin' ? [{ name: 'Settings & Bot', path: '/settings', icon: Settings }] : []),
   ];
 
   return (
@@ -92,15 +109,30 @@ export default function AppLayout() {
           </nav>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400 font-medium">Mode Mandiri</span>
-            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-400">
-              <Radio className="w-3.5 h-3.5" />
-              {fleetStats.online}/{fleetStats.total} Online
-            </span>
+        <div className="space-y-2.5">
+          <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400 font-medium">Mode Mandiri</span>
+              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-400">
+                <Radio className="w-3.5 h-3.5" />
+                {fleetStats.online}/{fleetStats.total} Online
+              </span>
+            </div>
           </div>
-          <p className="text-[11px] text-slate-500">Direct RouterOS Poller aktif</p>
+
+          <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+            <div className="truncate">
+              <p className="text-xs font-bold text-white truncate">{currentUser.full_name}</p>
+              <p className="text-[10px] uppercase font-semibold text-indigo-400">{currentUser.role}</p>
+            </div>
+            <button
+              onClick={handleLogout}
+              title="Keluar"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </aside>
 

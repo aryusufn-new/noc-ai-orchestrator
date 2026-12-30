@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Save, Send, CheckCircle2, AlertCircle } from 'lucide-react';
-import { getSettings, updateSettings, testTelegram } from '../api';
+import { Save, Send, CheckCircle2, AlertCircle, KeyRound, UserPlus, Trash2 } from 'lucide-react';
+import { getSettings, updateSettings, testTelegram, changePassword, getUsers, createUser, deleteUser } from '../api';
 
 export default function Settings() {
   const [form, setForm] = useState({
     telegram_bot_token: '',
     telegram_chat_id: '',
     ai_provider: 'builtin',
-    ai_model: 'gemini-3.8-flash',
+    ai_model: 'gemini-3.5-flash-lite',
     ai_api_key: '',
     ai_base_url: '',
     poll_interval_sec: 30,
@@ -15,10 +15,19 @@ export default function Settings() {
   const [msg, setMsg] = useState(null);
   const [err, setErr] = useState(null);
 
+  const [pwdForm, setPwdForm] = useState({ old_password: '', new_password: '' });
+  const [users, setUsers] = useState([]);
+  const [newUser, setNewUser] = useState({ username: '', full_name: '', password: '', role: 'noc' });
+
+  const loadUsers = () => {
+    getUsers().then((res) => setUsers(res.data?.users || [])).catch(() => {});
+  };
+
   useEffect(() => {
     getSettings().then((res) => {
       if (res.data) setForm((prev) => ({ ...prev, ...res.data }));
     }).catch(console.error);
+    loadUsers();
   }, []);
 
   const handleSave = async (e) => {
@@ -173,6 +182,137 @@ export default function Settings() {
           </button>
         </div>
       </form>
+
+      {/* Change Password */}
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setMsg(null);
+          setErr(null);
+          try {
+            await changePassword(pwdForm.old_password, pwdForm.new_password);
+            setPwdForm({ old_password: '', new_password: '' });
+            setMsg('Password berhasil diubah!');
+          } catch (e2) {
+            setErr(e2.response?.data?.detail || 'Gagal mengubah password');
+          }
+        }}
+        className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4"
+      >
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-4 h-4 text-indigo-400" />
+          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">3. Ganti Password Akun Saya</h2>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1">Password Lama</label>
+            <input
+              type="password"
+              required
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              value={pwdForm.old_password}
+              onChange={(e) => setPwdForm({ ...pwdForm, old_password: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1">Password Baru (min. 6 karakter)</label>
+            <input
+              type="password"
+              required
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              value={pwdForm.new_password}
+              onChange={(e) => setPwdForm({ ...pwdForm, new_password: e.target.value })}
+            />
+          </div>
+          <button type="submit" className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">
+            Update Password
+          </button>
+        </div>
+      </form>
+
+      {/* User Management */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <UserPlus className="w-4 h-4 text-indigo-400" />
+          <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider">4. Manajemen User (Admin / NOC / CS)</h2>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setMsg(null);
+            setErr(null);
+            try {
+              await createUser(newUser);
+              setNewUser({ username: '', full_name: '', password: '', role: 'noc' });
+              setMsg('User baru berhasil ditambahkan!');
+              loadUsers();
+            } catch (e2) {
+              setErr(e2.response?.data?.detail || 'Gagal menambah user');
+            }
+          }}
+          className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end"
+        >
+          <input
+            type="text"
+            required
+            placeholder="Username"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            value={newUser.username}
+            onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
+          />
+          <input
+            type="text"
+            required
+            placeholder="Nama Lengkap"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            value={newUser.full_name}
+            onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })}
+          />
+          <input
+            type="password"
+            required
+            placeholder="Password (min 6)"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            value={newUser.password}
+            onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+          />
+          <select
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            value={newUser.role}
+            onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
+          >
+            <option value="noc">NOC (Teknisi)</option>
+            <option value="cs">CS (ChatOps)</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">
+            + Tambah User
+          </button>
+        </form>
+
+        <div className="divide-y divide-slate-800 text-xs">
+          {users.map((u) => (
+            <div key={u.id} className="py-2.5 flex items-center justify-between">
+              <div>
+                <span className="font-bold text-white">{u.full_name}</span>{' '}
+                <span className="text-slate-400 font-mono">(@{u.username})</span>{' '}
+                <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-500/20 text-indigo-300">
+                  {u.role}
+                </span>
+              </div>
+              {u.username !== 'admin' && (
+                <button
+                  onClick={() => deleteUser(u.id).then(loadUsers)}
+                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

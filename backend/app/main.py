@@ -1,12 +1,13 @@
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from . import database as db
+from . import auth
 from . import connectors as conn
 from . import mikrotik_client as mk
 from . import olt_client as olt_cli
@@ -30,8 +31,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="NOC AI Orchestrator API",
-    description="Standalone NOC Automation, Device Fleet, Rule Engine, & Karyawan AI Command Center",
-    version="1.1.0",
+    description="Standalone NOC Automation, Device Fleet, OLT/ONU, Rule Engine, & Karyawan AI Command Center",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -42,6 +43,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ── Pydantic Models ──
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+    full_name: str
+    role: str = "noc"  # admin | noc | cs
 
 
 class DeviceCreate(BaseModel):
@@ -92,7 +111,7 @@ class RuleCreate(BaseModel):
 
 class ApprovalDecision(BaseModel):
     decision: str
-    decided_by: str = "Admin NOC"
+    decided_by: Optional[str] = None
 
 
 class ChatInput(BaseModel):
@@ -135,7 +154,81 @@ class OltTestRequest(BaseModel):
     snmp_community: str = "public"
 
 
-@app.get("/api/overview")
+# ── Public Endpoints ──
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok", "service": "noc-ai-orchestrator"}
+
+
+@app.post("/api/auth/login")
+def login_endpoint(body: LoginRequest):
+    user = db.get_user_by_username(body.username.strip())
+    if not user or not auth.verify_password(body.password, user["hashed_password"]):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Username atau password salah")
+    if not user.get("is_active"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Akun dinonaktifkan")
+
+    token = auth.create_access_token({"sub": user["username"], "role": user["role"], "uid": user["id"]})
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "full_name": user["full_name"],
+            "role": user["role"],
+        },
+    }
+
+
+# ── Protected Router (All endpoints below require valid JWT) ──
+protected = APIRouter(prefix="/api", dependencies=[Depends(auth.get_current_user)])
+
+
+@protected.get("/auth/me")
+def auth_me_endpoint(user: dict = Depends(auth.get_current_user)):
+    return user
+
+
+@protected.put("/auth/change-password")
+def change_password_endpoint(body: ChangePasswordRequest, user: dict = Depends(auth.get_current_user)):
+    full_user = db.get_user_by_username(user["username"])
+    if not full_user or not auth.verify_password(body.old_password, full_user["hashed_password"]):
+        raise HTTPException(status_code=400, detail="Password lama salah")
+    if len(body.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password baru minimal 6 karakter")
+    db.update_user_password(user["id"], auth.hash_password(body.new_password))
+    db.log_audit(user["username"], "password_changed", "Ubah password akun", [], "Password berhasil diperbarui", 1)
+    return {"message": "Password berhasil diperbarui"}
+
+
+@protected.get("/users")
+def list_users_endpoint(_: dict = Depends(auth.require_admin)):
+    return {"users": db.list_users(1)}
+
+
+@protected.post("/users")
+def create_user_endpoint(body: UserCreateRequest, admin: dict = Depends(auth.require_admin)):
+    if body.role not in ("admin", "noc", "cs"):
+        raise HTTPException(status_code=400, detail="Role harus admin, noc, atau cs")
+    if len(body.password) < 6:
+        raise HTTPException(status_code=400, detail="Password minimal 6 karakter")
+    if db.get_user_by_username(body.username.strip()):
+        raise HTTPException(status_code=400, detail="Username sudah digunakan")
+    created = db.create_user(body.username.strip(), auth.hash_password(body.password), body.full_name.strip(), body.role, 1)
+    db.log_audit(admin["username"], "user_created", f"Tambah user {created['username']}", [], f"Role: {created['role']}", 1)
+    return created
+
+
+@protected.delete("/users/{user_id}")
+def delete_user_endpoint(user_id: int, admin: dict = Depends(auth.require_admin)):
+    if not db.delete_user(user_id, 1):
+        raise HTTPException(status_code=400, detail="User tidak ditemukan atau admin utama tidak bisa dihapus")
+    db.log_audit(admin["username"], "user_deleted", f"Hapus user #{user_id}", [], "User dihapus", 1)
+    return {"message": "User berhasil dihapus"}
+
+
+@protected.get("/overview")
 async def get_overview():
     devices = db.list_devices(1)
     online_count = sum(1 for d in devices if (d.get("status") or "").lower() == "online")
@@ -166,14 +259,13 @@ async def get_overview():
     }
 
 
-# ── Standalone Devices Management ──
-@app.get("/api/devices")
+@protected.get("/devices")
 def list_devices_endpoint():
     devs = db.list_devices(1)
     return {"devices": devs, "total": len(devs)}
 
 
-@app.post("/api/devices/probe-resource")
+@protected.post("/devices/probe-resource")
 async def probe_device_resource_endpoint(body: DeviceProbeRequest):
     target_host = (body.host or body.ip_address or "").strip()
     if not target_host:
@@ -207,7 +299,7 @@ async def probe_device_resource_endpoint(body: DeviceProbeRequest):
     }
 
 
-@app.post("/api/devices")
+@protected.post("/devices")
 async def create_device_endpoint(body: DeviceCreate):
     target_host = (body.host or body.ip_address or "").strip()
     if not target_host:
@@ -244,7 +336,7 @@ async def create_device_endpoint(body: DeviceCreate):
     return db.add_device(data, 1)
 
 
-@app.put("/api/devices/{device_id}")
+@protected.put("/devices/{device_id}")
 def update_device_endpoint(device_id: int, body: DeviceUpdate):
     existing = db.get_device(device_id, 1)
     if not existing:
@@ -259,14 +351,14 @@ def update_device_endpoint(device_id: int, body: DeviceUpdate):
     return db.update_device(device_id, updates, 1)
 
 
-@app.delete("/api/devices/{device_id}")
+@protected.delete("/devices/{device_id}")
 def delete_device_endpoint(device_id: int):
     if not db.delete_device(device_id, 1):
         raise HTTPException(status_code=404, detail="Device tidak ditemukan")
     return {"message": "Device berhasil dihapus"}
 
 
-@app.post("/api/devices/{device_id}/test")
+@protected.post("/devices/{device_id}/test")
 async def test_device_endpoint(device_id: int):
     dev = db.get_device(device_id, 1)
     if not dev:
@@ -296,21 +388,20 @@ async def test_device_endpoint(device_id: int):
     return {"device": updated, "ports": probe, "resource": resource}
 
 
-# ── Standalone OLT & ONU Management (SNMP v2c) ──
-@app.get("/api/olts")
+@protected.get("/olts")
 def list_olts_endpoint():
     olts = db.list_olts(1)
     return {"olts": olts, "total": len(olts)}
 
 
-@app.post("/api/olts/test-connection")
+@protected.post("/olts/test-connection")
 async def test_olt_endpoint(body: OltTestRequest):
     return await asyncio.to_thread(
         olt_cli.test_olt_connection, body.host.strip(), body.snmp_port, body.snmp_community
     )
 
 
-@app.post("/api/olts")
+@protected.post("/olts")
 async def create_olt_endpoint(body: OltCreate):
     probe = await asyncio.to_thread(
         olt_cli.test_olt_connection, body.host.strip(), body.snmp_port, body.snmp_community
@@ -329,32 +420,7 @@ async def create_olt_endpoint(body: OltCreate):
     return olt
 
 
-@app.post("/api/olts/{olt_id}/scan")
-async def scan_olt_endpoint(olt_id: int):
-    olt = db.get_olt(olt_id, 1)
-    if not olt:
-        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
-    updated = await asyncio.to_thread(poller._probe_and_scan_single_olt, olt, 1)
-    onus = db.list_olt_onus(olt_id)
-    return {"olt": updated, "onus": onus}
-
-
-@app.get("/api/olts/{olt_id}/onus")
-def list_olt_onus_endpoint(olt_id: int):
-    olt = db.get_olt(olt_id, 1)
-    if not olt:
-        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
-    return {"olt": olt, "onus": db.list_olt_onus(olt_id)}
-
-
-@app.delete("/api/olts/{olt_id}")
-def delete_olt_endpoint(olt_id: int):
-    if not db.delete_olt(olt_id, 1):
-        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
-    return {"message": "OLT berhasil dihapus"}
-
-
-@app.put("/api/olts/{olt_id}")
+@protected.put("/olts/{olt_id}")
 async def update_olt_endpoint(olt_id: int, body: OltUpdate):
     existing = db.get_olt(olt_id, 1)
     if not existing:
@@ -379,43 +445,69 @@ async def update_olt_endpoint(olt_id: int, body: OltUpdate):
     return updated
 
 
-# ── Poller, Incidents, Approvals, Rules, Chat, Settings ──
-@app.post("/api/poller/run-now")
+@protected.post("/olts/{olt_id}/scan")
+async def scan_olt_endpoint(olt_id: int):
+    olt = db.get_olt(olt_id, 1)
+    if not olt:
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    updated = await asyncio.to_thread(poller._probe_and_scan_single_olt, olt, 1)
+    onus = db.list_olt_onus(olt_id)
+    return {"olt": updated, "onus": onus}
+
+
+@protected.get("/olts/{olt_id}/onus")
+def list_olt_onus_endpoint(olt_id: int):
+    olt = db.get_olt(olt_id, 1)
+    if not olt:
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    return {"olt": olt, "onus": db.list_olt_onus(olt_id)}
+
+
+@protected.delete("/olts/{olt_id}")
+def delete_olt_endpoint(olt_id: int):
+    if not db.delete_olt(olt_id, 1):
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+    return {"message": "OLT berhasil dihapus"}
+
+
+@protected.post("/poller/run-now")
 async def trigger_poll_now():
     res = await poller.run_poll_cycle(1)
     return {"poller": poller.poller_state, "result": res}
 
 
-@app.get("/api/incidents")
+@protected.get("/incidents")
 def list_incidents_endpoint(status: str = "all", limit: int = 50):
     return {"incidents": db.list_incidents(status, limit, 1)}
 
 
-@app.post("/api/incidents/{incident_id}/ack")
-def ack_incident_endpoint(incident_id: int):
+@protected.post("/incidents/{incident_id}/ack")
+def ack_incident_endpoint(incident_id: int, user: dict = Depends(auth.get_current_user)):
     inc = db.update_incident_status(incident_id, "acknowledged", 1)
     if not inc:
         raise HTTPException(status_code=404, detail="Insiden tidak ditemukan")
-    db.log_audit("admin", "incident_ack", f"Acknowledge incident #{incident_id}", [], "Status diubah ke acknowledged", 1)
+    db.log_audit(user["username"], "incident_ack", f"Acknowledge incident #{incident_id}", [], "Status diubah ke acknowledged", 1)
     return inc
 
 
-@app.post("/api/incidents/{incident_id}/resolve")
-def resolve_incident_endpoint(incident_id: int):
+@protected.post("/incidents/{incident_id}/resolve")
+def resolve_incident_endpoint(incident_id: int, user: dict = Depends(auth.get_current_user)):
     inc = db.update_incident_status(incident_id, "resolved", 1)
     if not inc:
         raise HTTPException(status_code=404, detail="Insiden tidak ditemukan")
-    db.log_audit("admin", "incident_resolve", f"Resolve incident #{incident_id}", [], "Insiden ditandai selesai", 1)
+    db.log_audit(user["username"], "incident_resolve", f"Resolve incident #{incident_id}", [], "Insiden ditandai selesai", 1)
     return inc
 
 
-@app.get("/api/approvals")
+@protected.get("/approvals")
 def list_approvals_endpoint(status: str = "all", limit: int = 50):
     return {"approvals": db.list_approvals(status, limit, 1)}
 
 
-@app.post("/api/approvals/{approval_id}/decide")
-async def decide_approval_endpoint(approval_id: str, body: ApprovalDecision):
+@protected.post("/approvals/{approval_id}/decide")
+async def decide_approval_endpoint(approval_id: str, body: ApprovalDecision, user: dict = Depends(auth.get_current_user)):
+    if user.get("role") not in ("admin", "noc"):
+        raise HTTPException(status_code=403, detail="Role CS tidak diizinkan approve aksi")
     if body.decision not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="decision harus 'approve' atau 'reject'")
 
@@ -432,24 +524,25 @@ async def decide_approval_endpoint(approval_id: str, body: ApprovalDecision):
     if new_status == "approved":
         exec_result = await ai_agent.execute_approved_tool(target["tool_name"], target["tool_args"], settings)
 
-    updated = db.decide_approval(approval_id, new_status, body.decided_by, exec_result, 1)
-    db.log_audit(body.decided_by, "approval_decision", f"{new_status} {approval_id}", [target["tool_name"]], exec_result or "Ditolak oleh operator", 1)
+    actor = body.decided_by or user["username"]
+    updated = db.decide_approval(approval_id, new_status, actor, exec_result, 1)
+    db.log_audit(actor, "approval_decision", f"{new_status} {approval_id}", [target["tool_name"]], exec_result or "Ditolak oleh operator", 1)
     return updated
 
 
-@app.get("/api/rules")
+@protected.get("/rules")
 def list_rules_endpoint():
     return {"rules": db.list_rules(1)}
 
 
-@app.post("/api/rules")
-def create_rule_endpoint(body: RuleCreate):
+@protected.post("/rules")
+def create_rule_endpoint(body: RuleCreate, user: dict = Depends(auth.get_current_user)):
     rule = db.add_rule(body.dict(), 1)
-    db.log_audit("admin", "rule_created", body.name, [], f"Rule {body.metric} {body.threshold} -> {body.action_type}", 1)
+    db.log_audit(user["username"], "rule_created", body.name, [], f"Rule {body.metric} {body.threshold} -> {body.action_type}", 1)
     return rule
 
 
-@app.put("/api/rules/{rule_id}/toggle")
+@protected.put("/rules/{rule_id}/toggle")
 def toggle_rule_endpoint(rule_id: int):
     rule = db.toggle_rule(rule_id, 1)
     if not rule:
@@ -457,37 +550,37 @@ def toggle_rule_endpoint(rule_id: int):
     return rule
 
 
-@app.delete("/api/rules/{rule_id}")
+@protected.delete("/rules/{rule_id}")
 def delete_rule_endpoint(rule_id: int):
     if not db.delete_rule(rule_id, 1):
         raise HTTPException(status_code=404, detail="Rule tidak ditemukan")
     return {"message": "Rule berhasil dihapus"}
 
 
-@app.get("/api/chat")
+@protected.get("/chat")
 def get_chat_history():
     return {"messages": db.list_chat_messages(50, 1)}
 
 
-@app.post("/api/chat")
+@protected.post("/chat")
 async def post_chat_message(body: ChatInput):
     if not body.message.strip():
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
     return await ai_agent.chat_with_noc_ai(body.message.strip(), 1)
 
 
-@app.get("/api/audit-logs")
+@protected.get("/audit-logs")
 def get_audit_logs_endpoint(limit: int = 50):
     return {"logs": db.list_audit_logs(limit, 1)}
 
 
-@app.get("/api/settings")
-def get_settings_endpoint():
+@protected.get("/settings")
+def get_settings_endpoint(_: dict = Depends(auth.require_admin)):
     return db.get_settings(1)
 
 
-@app.put("/api/settings")
-def update_settings_endpoint(body: SettingsUpdate):
+@protected.put("/settings")
+def update_settings_endpoint(body: SettingsUpdate, _: dict = Depends(auth.require_admin)):
     updated = db.update_settings(body.dict(exclude_unset=True), 1)
     if body.poll_interval_sec:
         try:
@@ -497,8 +590,8 @@ def update_settings_endpoint(body: SettingsUpdate):
     return updated
 
 
-@app.post("/api/settings/test-telegram")
-async def test_telegram_endpoint():
+@protected.post("/settings/test-telegram")
+async def test_telegram_endpoint(_: dict = Depends(auth.require_admin)):
     s = db.get_settings(1)
     res = await conn.send_telegram_message(
         s.get("telegram_bot_token", ""),
@@ -508,3 +601,6 @@ async def test_telegram_endpoint():
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Gagal kirim pesan Telegram"))
     return res
+
+
+app.include_router(protected)

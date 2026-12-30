@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AppLayout from './layouts/AppLayout';
+import Login from './pages/Login';
 import CommandCenter from './pages/CommandCenter';
 import Devices from './pages/Devices';
 import Olts from './pages/Olts';
@@ -13,6 +14,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/login" element={<Login />} />
         <Route path="/" element={<AppLayout />}>
           <Route index element={<CommandCenter />} />
           <Route path="devices" element={<Devices />} />

@@ -23,6 +23,20 @@ def init_db():
     conn = get_db()
     cur = conn.cursor()
 
+    # Users (RBAC: admin, noc, cs)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL DEFAULT 1,
+            username TEXT UNIQUE NOT NULL,
+            hashed_password TEXT NOT NULL,
+            full_name TEXT NOT NULL DEFAULT 'Administrator',
+            role TEXT NOT NULL DEFAULT 'admin',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # Settings (Workspace-ready: default workspace_id = 1)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS settings (
@@ -186,6 +200,16 @@ def init_db():
     """)
 
     conn.commit()
+
+    # Seed default admin user if empty
+    cur.execute("SELECT count(*) as cnt FROM users")
+    if cur.fetchone()["cnt"] == 0:
+        from passlib.context import CryptContext
+        _pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
+        cur.execute("""
+            INSERT INTO users (workspace_id, username, hashed_password, full_name, role)
+            VALUES (1, 'admin', ?, 'Admin NOC', 'admin')
+        """, (_pwd.hash("admin123"),))
 
     # Seed default settings for workspace 1
     cur.execute("SELECT workspace_id FROM settings WHERE workspace_id = 1")
@@ -672,3 +696,53 @@ def search_onus(query: str, limit: int = 15) -> list:
     """, (term, term, term, limit)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+# ── User & Auth Helpers ──
+def get_user_by_username(username: str) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def list_users(workspace_id: int = 1) -> list:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, workspace_id, username, full_name, role, is_active, created_at FROM users WHERE workspace_id = ? ORDER BY id ASC",
+        (workspace_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def create_user(username: str, hashed_password: str, full_name: str, role: str = "noc", workspace_id: int = 1) -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO users (workspace_id, username, hashed_password, full_name, role) VALUES (?, ?, ?, ?, ?)",
+        (workspace_id, username, hashed_password, full_name, role),
+    )
+    uid = cur.lastrowid
+    conn.commit()
+    row = conn.execute(
+        "SELECT id, workspace_id, username, full_name, role, is_active, created_at FROM users WHERE id = ?",
+        (uid,),
+    ).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def update_user_password(user_id: int, hashed_password: str):
+    conn = get_db()
+    conn.execute("UPDATE users SET hashed_password = ? WHERE id = ?", (hashed_password, user_id))
+    conn.commit()
+    conn.close()
+
+
+def delete_user(user_id: int, workspace_id: int = 1) -> bool:
+    conn = get_db()
+    cur = conn.execute("DELETE FROM users WHERE id = ? AND workspace_id = ? AND username != 'admin'", (user_id, workspace_id))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0

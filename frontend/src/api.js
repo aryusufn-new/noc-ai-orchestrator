@@ -5,6 +5,33 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('noc_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err.response?.status === 401 && !window.location.pathname.startsWith('/login')) {
+      localStorage.removeItem('noc_token');
+      localStorage.removeItem('noc_user');
+      window.location.href = '/login';
+    }
+    return Promise.reject(err);
+  }
+);
+
+export const login = (username, password) => api.post('/auth/login', { username, password });
+export const getMe = () => api.get('/auth/me');
+export const changePassword = (old_password, new_password) => api.put('/auth/change-password', { old_password, new_password });
+export const getUsers = () => api.get('/users');
+export const createUser = (data) => api.post('/users', data);
+export const deleteUser = (id) => api.delete(`/users/${id}`);
+
 export const getOverview = () => api.get('/overview');
 export const runPollNow = () => api.post('/poller/run-now');
 
@@ -28,7 +55,7 @@ export const ackIncident = (id) => api.post(`/incidents/${id}/ack`);
 export const resolveIncident = (id) => api.post(`/incidents/${id}/resolve`);
 
 export const getApprovals = (status = 'all') => api.get('/approvals', { params: { status } });
-export const decideApproval = (id, decision, decided_by = 'Admin NOC') =>
+export const decideApproval = (id, decision, decided_by = null) =>
   api.post(`/approvals/${id}/decide`, { decision, decided_by });
 
 export const getRules = () => api.get('/rules');
