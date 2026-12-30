@@ -121,6 +121,14 @@ class OltCreate(BaseModel):
     snmp_community: str = "public"
 
 
+class OltUpdate(BaseModel):
+    name: Optional[str] = None
+    vendor: Optional[str] = None
+    host: Optional[str] = None
+    snmp_port: Optional[int] = None
+    snmp_community: Optional[str] = None
+
+
 class OltTestRequest(BaseModel):
     host: str
     snmp_port: int = 161
@@ -344,6 +352,31 @@ def delete_olt_endpoint(olt_id: int):
     if not db.delete_olt(olt_id, 1):
         raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
     return {"message": "OLT berhasil dihapus"}
+
+
+@app.put("/api/olts/{olt_id}")
+async def update_olt_endpoint(olt_id: int, body: OltUpdate):
+    existing = db.get_olt(olt_id, 1)
+    if not existing:
+        raise HTTPException(status_code=404, detail="OLT tidak ditemukan")
+
+    updates = body.dict(exclude_unset=True)
+    if "vendor" in updates and updates["vendor"]:
+        updates["vendor"] = updates["vendor"].lower()
+    if "host" in updates and updates["host"]:
+        updates["host"] = updates["host"].strip()
+    if "name" in updates and updates["name"]:
+        updates["name"] = updates["name"].strip()
+
+    updated = db.update_olt(olt_id, updates, 1)
+    probe = await asyncio.to_thread(
+        olt_cli.test_olt_connection, updated["host"], updated["snmp_port"], updated["snmp_community"]
+    )
+    if probe.get("reachable"):
+        updated = await asyncio.to_thread(poller._probe_and_scan_single_olt, updated, 1)
+    else:
+        updated = db.update_olt(olt_id, {"status": "offline"}, 1)
+    return updated
 
 
 # ── Poller, Incidents, Approvals, Rules, Chat, Settings ──

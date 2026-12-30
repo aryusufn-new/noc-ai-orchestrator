@@ -17,6 +17,7 @@ export const probeDeviceResource = (data) => api.post('/devices/probe-resource',
 
 export const getOlts = () => api.get('/olts');
 export const createOlt = (data) => api.post('/olts', data);
+export const updateOlt = (id, data) => api.put(`/olts/${id}`, data);
 export const testOltConnection = (data) => api.post('/olts/test-connection', data);
 export const scanOlt = (id) => api.post(`/olts/${id}/scan`);
 export const getOltOnus = (id) => api.get(`/olts/${id}/onus`);

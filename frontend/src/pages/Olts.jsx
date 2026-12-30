@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Plus, Radio, Trash2, RefreshCw, Search, Wifi, AlertTriangle } from 'lucide-react';
-import { getOlts, createOlt, testOltConnection, scanOlt, getOltOnus, deleteOlt } from '../api';
+import { Plus, Radio, Trash2, RefreshCw, Search, Pencil } from 'lucide-react';
+import { getOlts, createOlt, updateOlt, testOltConnection, scanOlt, getOltOnus, deleteOlt } from '../api';
 
 export default function Olts() {
   const { refreshBadge } = useOutletContext() || {};
@@ -11,6 +11,7 @@ export default function Olts() {
   const [searchOnu, setSearchOnu] = useState('');
   const [scanningId, setScanningId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [editingOlt, setEditingOlt] = useState(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -52,12 +53,36 @@ export default function Olts() {
     setTestMsg(res.data);
   };
 
-  const handleAdd = async (e) => {
+  const openAddForm = () => {
+    setEditingOlt(null);
+    setForm({ name: '', vendor: 'hioso', host: '', snmp_port: 161, snmp_community: 'public' });
+    setTestMsg(null);
+    setShowAdd(true);
+  };
+
+  const openEditForm = (olt) => {
+    setEditingOlt(olt);
+    setForm({
+      name: olt.name || '',
+      vendor: olt.vendor || 'hioso',
+      host: olt.host || '',
+      snmp_port: olt.snmp_port || 161,
+      snmp_community: olt.snmp_community || 'public',
+    });
+    setTestMsg(null);
+    setShowAdd(true);
+  };
+
+  const handleSubmitForm = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await createOlt({ ...form, snmp_port: Number(form.snmp_port) });
+      const payload = { ...form, snmp_port: Number(form.snmp_port) };
+      const res = editingOlt
+        ? await updateOlt(editingOlt.id, payload)
+        : await createOlt(payload);
       setShowAdd(false);
+      setEditingOlt(null);
       setForm({ name: '', vendor: 'hioso', host: '', snmp_port: 161, snmp_community: 'public' });
       setTestMsg(null);
       await loadOlts();
@@ -106,7 +131,7 @@ export default function Olts() {
         </div>
 
         <button
-          onClick={() => setShowAdd(!showAdd)}
+          onClick={() => (showAdd ? setShowAdd(false) : openAddForm())}
           className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-indigo-600/20"
         >
           <Plus className="w-4 h-4" />
@@ -115,7 +140,10 @@ export default function Olts() {
       </div>
 
       {showAdd && (
-        <form onSubmit={handleAdd} className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+        <form onSubmit={handleSubmitForm} className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+          <h2 className="text-sm font-bold text-white">
+            {editingOlt ? `Edit OLT: ${editingOlt.name}` : 'Tambah OLT Baru'}
+          </h2>
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-400 mb-1">Nama OLT *</label>
@@ -190,11 +218,11 @@ export default function Olts() {
               Tes SNMP v2c
             </button>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 text-xs text-slate-400">
+              <button type="button" onClick={() => { setShowAdd(false); setEditingOlt(null); }} className="px-4 py-2 text-xs text-slate-400">
                 Batal
               </button>
               <button type="submit" disabled={saving} className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">
-                {saving ? 'Menyimpan & Scan...' : 'Simpan & Scan ONU'}
+                {saving ? 'Menyimpan & Scan...' : (editingOlt ? 'Simpan Perubahan' : 'Simpan & Scan ONU')}
               </button>
             </div>
           </div>
@@ -254,7 +282,15 @@ export default function Olts() {
                   <span>Scan ONU</span>
                 </button>
                 <button
+                  onClick={() => openEditForm(olt)}
+                  title="Edit OLT"
+                  className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
                   onClick={() => handleDelete(olt)}
+                  title="Hapus OLT"
                   className="p-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
