@@ -90,18 +90,20 @@ export default function Monitors() {
   }, []);
 
   const openHostDetail = async (mon) => {
+    setSelectedMonitor(mon);
     setMtrData(null);
     setMtrLive(false);
-    const res = await getMonitorDetail(mon.id);
-    setSelectedMonitor(res.data);
-    // Automatically run initial MTR trace when opening detail
     setMtrLoading(true);
     try {
-      const mtrRes = await runMtr({
-        target: mon.host,
-        device_id: mtrSourceId ? Number(mtrSourceId) : null,
-        count: 3,
-      });
+      const [detRes, mtrRes] = await Promise.all([
+        getMonitorDetail(mon.id),
+        runMtr({
+          target: mon.host,
+          device_id: mtrSourceId ? Number(mtrSourceId) : null,
+          count: 1,
+        }),
+      ]);
+      if (detRes?.data) setSelectedMonitor(detRes.data);
       setMtrData(mtrRes.data);
     } finally {
       setMtrLoading(false);
@@ -116,7 +118,7 @@ export default function Monitors() {
         runMtr({
           target: targetHost,
           device_id: srcId ? Number(srcId) : null,
-          count: 3,
+          count: 2,
         }),
         selectedMonitor ? getMonitorDetail(selectedMonitor.id) : Promise.resolve(null),
       ]);
@@ -344,23 +346,30 @@ export default function Monitors() {
           </div>
 
           <div className="h-44 bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-end gap-[3px] relative">
-            {hist.map((h, i) => {
-              const isLoss = !h.online || h.packet_loss > 0;
-              const lat = Number(h.latency_ms || 0);
-              const pct = isLoss ? 100 : Math.max(8, Math.min(100, Math.round((lat / maxChartLat) * 100)));
-              const color = isLoss ? 'bg-red-500/80' : lat >= 100 ? 'bg-amber-400' : 'bg-emerald-500';
-              return (
-                <div
-                  key={i}
-                  style={{ height: `${pct}%` }}
-                  title={`${h.created_at}: ${isLoss ? `Loss ${h.packet_loss}%` : `${lat} ms`}`}
-                  className={`flex-1 rounded-t-[2px] ${color}`}
-                />
-              );
-            })}
-            {hist.length === 0 && (
-              <p className="m-auto text-xs text-slate-500">Menunggu sample poller...</p>
-            )}
+            {(() => {
+              const slots = 80;
+              const padded = [
+                ...Array(Math.max(0, slots - hist.length)).fill(null),
+                ...hist.slice(-slots),
+              ];
+              return padded.map((h, i) => {
+                if (!h) {
+                  return <div key={i} className="flex-1 h-[2px] bg-slate-800/50 rounded-t-[1px]" />;
+                }
+                const isLoss = !h.online || h.packet_loss > 0;
+                const lat = Number(h.latency_ms || 0);
+                const pct = isLoss ? 100 : Math.max(8, Math.min(100, Math.round((lat / maxChartLat) * 100)));
+                const color = isLoss ? 'bg-red-500/80' : lat >= 100 ? 'bg-amber-400' : 'bg-emerald-500';
+                return (
+                  <div
+                    key={i}
+                    style={{ height: `${pct}%` }}
+                    title={`${h.created_at}: ${isLoss ? `Loss ${h.packet_loss}%` : `${lat} ms`}`}
+                    className={`flex-1 rounded-t-[2px] ${color}`}
+                  />
+                );
+              });
+            })()}
           </div>
         </div>
       </div>

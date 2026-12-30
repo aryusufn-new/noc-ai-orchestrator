@@ -365,8 +365,35 @@ def run_mtr_probe(
                 "traceroute",
                 {"address": tgt, "count": str(max(1, min(5, int(count)))), "use-dns": "no"},
             )
+            # MikroTik streams incremental snapshots per probe count; keep only the latest snapshot
+            hop_map: Dict[str, dict] = {}
+            hop_order: List[str] = []
+            cur_idx = 0
+            last_sent_seen = 0
+            for h in raw_hops:
+                hid = h.get("id") or h.get(".id")
+                sent_val = int(h.get("sent") or 1)
+                if hid:
+                    key = str(hid)
+                else:
+                    if sent_val > last_sent_seen and cur_idx > 0:
+                        cur_idx = 0
+                    cur_idx += 1
+                    last_sent_seen = sent_val
+                    key = str(cur_idx)
+                if key not in hop_map:
+                    hop_order.append(key)
+                hop_map[key] = h
+
             hops = []
-            for idx, h in enumerate(raw_hops, start=1):
+            for idx, key in enumerate(hop_order, start=1):
+                h = hop_map[key]
+                best_raw = h.get("best")
+                worst_raw = h.get("worst")
+                try:
+                    jitter_v = round(max(0.0, (float(worst_raw) - float(best_raw)) / 2.0), 2) if (best_raw and worst_raw) else None
+                except Exception:
+                    jitter_v = None
                 hops.append({
                     "hop": idx,
                     "address": h.get("address") or "*",
@@ -374,8 +401,9 @@ def run_mtr_probe(
                     "sent": int(h.get("sent") or count),
                     "last": h.get("last") or "-",
                     "avg": h.get("avg") or "-",
-                    "best": h.get("best") or "-",
-                    "worst": h.get("worst") or "-",
+                    "best": best_raw or "-",
+                    "worst": worst_raw or "-",
+                    "jitter": jitter_v,
                 })
             return {"ok": True, "source": f"Router: {router['name']}", "target": tgt, "hops": hops}
         except Exception as exc:
