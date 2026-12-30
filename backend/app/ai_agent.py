@@ -96,7 +96,7 @@ async def _call_gemini(api_key: str, model: str, system_prompt: str, user_prompt
         ],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
     }
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         res = await client.post(url, json=payload)
         data = res.json()
         if res.status_code == 200:
@@ -117,7 +117,7 @@ async def _call_openai_compat(base_url: str, api_key: str, model: str, system_pr
         ],
         "temperature": 0.2,
     }
-    async with httpx.AsyncClient(timeout=25.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         res = await client.post(endpoint, headers=headers, json=payload)
         data = res.json()
         if res.status_code == 200:
@@ -209,8 +209,9 @@ async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str
                 base_url = settings.get("ai_base_url") or ("http://localhost:11434/v1" if provider == "ollama" else "https://api.openai.com/v1")
                 reply = await _call_openai_compat(base_url, api_key, settings.get("ai_model", "gpt-4o-mini"), system_prompt, user_message)
         except Exception as exc:
+            err_detail = str(exc).strip() or type(exc).__name__
             fallback_reply, tools_called, proposed_approval = _builtin_noc_response(user_message, ctx)
-            reply = f"*(Fallback mode — {provider} error: {exc})*\n\n{fallback_reply}"
+            reply = f"*(Fallback mode — {provider} error: {err_detail})*\n\n{fallback_reply}"
     else:
         reply, tools_called, proposed_approval = _builtin_noc_response(user_message, ctx)
 
