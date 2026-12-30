@@ -89,9 +89,9 @@ async def gather_noc_context(settings: dict) -> Dict[str, Any]:
 
 
 async def _call_gemini(api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
-    primary = model or "gemini-3.8-flash"
+    primary = model or "gemini-3.5-flash-lite"
     candidates = [primary]
-    for alt in ("gemini-2.5-flash", "gemini-flash-latest"):
+    for alt in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"):
         if alt not in candidates:
             candidates.append(alt)
 
