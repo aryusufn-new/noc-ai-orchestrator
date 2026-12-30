@@ -66,3 +66,4 @@ def require_admin(user: dict = Depends(get_current_user)) -> dict:
             detail="Akses ditolak: hanya Admin yang diizinkan",
         )
     return user
+

@@ -53,8 +53,36 @@ async def execute_approved_tool(tool_name: str, tool_args: Dict[str, Any], setti
     return f"Tool '{tool_name}' dieksekusi dengan argumen {json.dumps(tool_args)}."
 
 
+async def search_pppoe_across_routers(query: str) -> List[Dict[str, Any]]:
+    """Search PPPoE user across all online MikroTik routers concurrently."""
+    devices = [d for d in db.list_devices(1) if (d.get("status") or "").lower() == "online"]
+    if not devices or not query:
+        return []
+
+    async def _search_one(dev: dict):
+        rows = await asyncio.to_thread(
+            mk.search_pppoe_on_router,
+            dev["host"],
+            dev["api_port"],
+            dev["username"],
+            dev["password"],
+            query,
+            5,
+        )
+        for r in rows:
+            r["device_id"] = dev["id"]
+            r["device_name"] = dev["name"]
+        return rows
+
+    all_lists = await asyncio.gather(*[_search_one(d) for d in devices])
+    merged = []
+    for lst in all_lists:
+        merged.extend(lst)
+    return merged[:12]
+
+
 async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, Any]:
-    """Read-only context from local standalone devices, OLTs, ONUs, incidents, and approvals."""
+    """Read-only context from local standalone devices, OLTs, ONUs, PPPoE, incidents, and approvals."""
     devices = db.list_devices(1)
     online = [d for d in devices if (d.get("status") or "").lower() == "online"]
     offline = [d for d in devices if (d.get("status") or "").lower() != "online"]
@@ -62,10 +90,19 @@ async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, 
 
     olts = db.list_olts(1)
     onu_matches = []
+    pppoe_matches = []
+    stop_words = {
+        "cek", "status", "semua", "router", "ada", "yang", "cpu", "tinggi", "atau", "offline",
+        "online", "tolong", "halo", "haloo", "kamu", "bisa", "apa", "aja", "test", "ulang",
+        "koneksi", "pelanggan", "user", "pppoe", "olt", "onu", "redaman", "kick", "kenapa",
+        "putus", "lemot", "gangguan", "saat", "ini", "dari", "dan", "untuk", "dengan",
+    }
     if user_query:
-        for token in user_query.split():
-            if len(token) >= 3:
-                onu_matches.extend(db.search_onus(token, limit=8))
+        tokens = [t.strip("?!.,\"'") for t in user_query.split()]
+        search_terms = [t for t in tokens if len(t) >= 3 and t.lower() not in stop_words]
+        for term in search_terms[:3]:
+            onu_matches.extend(db.search_onus(term, limit=5))
+            pppoe_matches.extend(await search_pppoe_across_routers(term))
 
     incidents = db.list_incidents(status="open", limit=10)
     approvals = db.list_approvals(status="pending", limit=10)
@@ -105,7 +142,8 @@ async def gather_noc_context(settings: dict, user_query: str = "") -> Dict[str, 
             }
             for o in olts
         ],
-        "matched_onus": onu_matches[:12],
+        "matched_pppoe": pppoe_matches[:10],
+        "matched_onus": onu_matches[:10],
         "open_incidents": incidents,
         "pending_approvals": approvals,
     }
@@ -162,7 +200,43 @@ async def _call_openai_compat(base_url: str, api_key: str, model: str, system_pr
 def _builtin_noc_response(message: str, ctx: Dict[str, Any]) -> Tuple[str, List[str], Dict[str, Any] | None]:
     msg = message.lower()
     tools = ["get_fleet_health", "get_open_incidents"]
+    if ctx.get("matched_pppoe"):
+        tools.append("search_pppoe_mikrotik")
+    if ctx.get("matched_onus"):
+        tools.append("search_olt_onu")
     proposed = None
+
+    if "kick" in msg and ctx.get("matched_pppoe"):
+        active_p = next((p for p in ctx["matched_pppoe"] if p.get("online")), None)
+        if active_p:
+            proposed = {
+                "tool_name": "kick_pppoe_session",
+                "tool_args": {
+                    "device_id": active_p["device_id"],
+                    "device_name": active_p["device_name"],
+                    "username": active_p["username"],
+                },
+                "reason": f"Memutus sesi PPPoE '{active_p['username']}' di {active_p['device_name']} agar reconnect.",
+            }
+            return (
+                f"Saya siapkan aksi **kick PPPoE** untuk `{active_p['username']}` di `{active_p['device_name']}` (IP: {active_p['ip_address']}). "
+                "Silakan klik **Approve** di menu Approval atau di Telegram.",
+                tools,
+                proposed,
+            )
+
+    if ctx.get("matched_pppoe") or ctx.get("matched_onus"):
+        lines = ["🔍 **Hasil Diagnosa Pelanggan (PPPoE ↔ OLT):**"]
+        for p in ctx.get("matched_pppoe", [])[:5]:
+            st_p = "🟢 Online" if p["online"] else "🔴 Offline"
+            lines.append(
+                f"• **PPPoE `{p['username']}`** ({p['device_name']}): {st_p} | IP: `{p['ip_address']}` | Uptime: `{p['uptime']}` | Profile: `{p['profile']}`"
+            )
+        for o in ctx.get("matched_onus", [])[:5]:
+            lines.append(
+                f"• **OLT `{o['olt_name']}`** ({o['pon_port']}:{o['onu_id']}): `{o['name'] or o['sn']}` | Status: `{o['status']}` | RX: `{o['rx_power']} dBm`"
+            )
+        return "\n".join(lines), tools, None
 
     if ctx["total_routers"] == 0:
         return (
@@ -227,7 +301,24 @@ async def chat_with_noc_ai(user_message: str, workspace_id: int = 1) -> Dict[str
     api_key = (settings.get("ai_api_key") or "").strip()
 
     tools_called = ["get_fleet_health", "get_open_incidents"]
+    if ctx.get("matched_pppoe"):
+        tools_called.append("search_pppoe_mikrotik")
+    if ctx.get("matched_onus"):
+        tools_called.append("search_olt_onu")
     proposed_approval = None
+
+    if "kick" in user_message.lower() and ctx.get("matched_pppoe"):
+        active_p = next((p for p in ctx["matched_pppoe"] if p.get("online")), None)
+        if active_p:
+            proposed_approval = {
+                "tool_name": "kick_pppoe_session",
+                "tool_args": {
+                    "device_id": active_p["device_id"],
+                    "device_name": active_p["device_name"],
+                    "username": active_p["username"],
+                },
+                "reason": f"Memutus sesi PPPoE '{active_p['username']}' di {active_p['device_name']} agar reconnect.",
+            }
 
     if provider in ("gemini", "openai", "ollama") and (api_key or provider == "ollama"):
         system_prompt = (

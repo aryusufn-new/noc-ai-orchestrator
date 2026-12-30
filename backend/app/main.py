@@ -463,6 +463,34 @@ def list_olt_onus_endpoint(olt_id: int):
     return {"olt": olt, "onus": db.list_olt_onus(olt_id)}
 
 
+@protected.get("/pppoe/diagnose")
+async def diagnose_pppoe_olt_endpoint(q: str):
+    term = q.strip()
+    if len(term) < 2:
+        raise HTTPException(status_code=400, detail="Kata kunci minimal 2 karakter")
+    pppoe = await ai_agent.search_pppoe_across_routers(term)
+    onus = db.search_onus(term, limit=15)
+    return {"query": term, "pppoe": pppoe, "onus": onus}
+
+
+@protected.post("/pppoe/propose-kick")
+def propose_kick_pppoe_endpoint(device_id: int, username: str, user: dict = Depends(auth.get_current_user)):
+    dev = db.get_device(device_id, 1)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Router tidak ditemukan")
+    import uuid
+    apr_id = f"apr-{uuid.uuid4().hex[:8]}"
+    apr = db.create_approval(
+        apr_id,
+        None,
+        "kick_pppoe_session",
+        {"device_id": device_id, "device_name": dev["name"], "username": username},
+        f"Permintaan kick sesi PPPoE '{username}' di {dev['name']} oleh {user['username']}.",
+        1,
+    )
+    return apr
+
+
 @protected.delete("/olts/{olt_id}")
 def delete_olt_endpoint(olt_id: int):
     if not db.delete_olt(olt_id, 1):

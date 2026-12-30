@@ -153,6 +153,85 @@ def find_pppoe_active_on_router(
             pass
 
 
+def search_pppoe_on_router(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    query: str,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Search PPPoE active sessions & secrets matching query (name, address, caller-id, comment)."""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    pool, _ = _connect_pool(host, port, username, password)
+    if not pool:
+        return []
+    try:
+        api = pool.get_api()
+        active_list: List[dict] = api.get_resource("/ppp/active").get()
+        secret_list: List[dict] = api.get_resource("/ppp/secret").get()
+
+        active_map = {(a.get("name") or "").lower(): a for a in active_list}
+        results = []
+        seen = set()
+
+        for s in secret_list:
+            name = s.get("name") or ""
+            comment = s.get("comment") or ""
+            caller = s.get("caller-id") or ""
+            act = active_map.get(name.lower())
+            addr = (act or {}).get("address") or s.get("remote-address") or ""
+            act_caller = (act or {}).get("caller-id") or caller
+
+            if q in name.lower() or q in comment.lower() or q in act_caller.lower() or q in addr.lower():
+                seen.add(name.lower())
+                results.append({
+                    "username": name,
+                    "online": bool(act),
+                    "ip_address": addr or "-",
+                    "uptime": (act or {}).get("uptime") or "-",
+                    "caller_id": act_caller or "-",
+                    "profile": s.get("profile") or "-",
+                    "disabled": s.get("disabled") == "true",
+                    "comment": comment,
+                    "last_logged_out": s.get("last-logged-out") or "-",
+                })
+                if len(results) >= limit:
+                    break
+
+        if len(results) < limit:
+            for a in active_list:
+                name = a.get("name") or ""
+                if name.lower() in seen:
+                    continue
+                addr = a.get("address") or ""
+                caller = a.get("caller-id") or ""
+                if q in name.lower() or q in addr.lower() or q in caller.lower():
+                    results.append({
+                        "username": name,
+                        "online": True,
+                        "ip_address": addr or "-",
+                        "uptime": a.get("uptime") or "-",
+                        "caller_id": caller or "-",
+                        "profile": "-",
+                        "disabled": False,
+                        "comment": "",
+                        "last_logged_out": "-",
+                    })
+                    if len(results) >= limit:
+                        break
+        return results
+    except Exception:
+        return []
+    finally:
+        try:
+            pool.disconnect()
+        except Exception:
+            pass
+
+
 def kick_pppoe_on_router(
     host: str,
     port: int,
